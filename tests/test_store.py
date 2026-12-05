@@ -138,6 +138,27 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.move_agent("inconnu", "a", -1)
 
+    def test_move_agent_to_other_workspace(self):
+        s = self.store()
+        for name in ("dev", "prod"):
+            s.add_workspace(name, self.dir)
+        for name in ("a", "b"):
+            s.add_agent("dev", name, name)
+        s.add_agent("prod", "c", "c")
+        s.move_agent_to("dev", "b", "prod", 0)
+        self.assertEqual([a["name"] for a in s.get("dev")["agents"]], ["a"])
+        self.assertEqual([a["name"] for a in s.get("prod")["agents"]],
+                         ["b", "c"])
+        s2 = self.store()  # rechargement depuis le disque
+        self.assertEqual([a["name"] for a in s2.get("prod")["agents"]],
+                         ["b", "c"])
+        with self.assertRaises(ValueError):
+            s.move_agent_to("dev", "a", "dev", 0)
+        with self.assertRaises(ValueError):
+            s.move_agent_to("dev", "a", "inconnu", 0)
+        with self.assertRaises(ValueError):
+            s.move_agent_to("dev", "inconnu", "prod", 0)
+
 
 if __name__ == "__main__":
     unittest.main()

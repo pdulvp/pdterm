@@ -150,6 +150,25 @@ class Store:
                 return
         raise ValueError("agent inconnu : %s" % agent_name)
 
+    def move_agent_to(self, ws_name, agent_name, target_ws_name, index):
+        """Déplace un agent vers un autre workspace, à l'indice donné."""
+        if ws_name == target_ws_name:
+            raise ValueError("le workspace cible est identique à l'origine")
+        target = self.get(target_ws_name)
+        if target is None:
+            raise ValueError("workspace inconnu : %s" % target_ws_name)
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                ws["agents"].remove(a)
+                index = min(max(0, index), len(target["agents"]))
+                target["agents"].insert(index, a)
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % agent_name)
+
     # -- agents ---------------------------------------------------------------
 
     def add_agent(self, ws_name, agent_name, command, cwd=None, env=None):

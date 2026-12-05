@@ -321,17 +321,18 @@ class App:
             self.agent_cursor = max(0, self.agent_cursor - 1)
         elif isinstance(ch, int) and ch == curses.KEY_DOWN:
             self.agent_cursor = min(max(0, len(agents) - 1), self.agent_cursor + 1)
-        elif isinstance(ch, int) and ch == curses.KEY_PPAGE:
+        elif isinstance(ch, int) and ch in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            up = ch == curses.KEY_PPAGE
             if agents and self.selected_ws:
-                self.store.move_agent(self.selected_ws,
-                                      agents[self.agent_cursor]["name"], -1)
-                self.agent_cursor = max(0, self.agent_cursor - 1)
-        elif isinstance(ch, int) and ch == curses.KEY_NPAGE:
-            if agents and self.selected_ws:
-                self.store.move_agent(self.selected_ws,
-                                      agents[self.agent_cursor]["name"], 1)
-                self.agent_cursor = min(max(0, len(agents) - 1),
-                                        self.agent_cursor + 1)
+                name = agents[self.agent_cursor]["name"]
+                at_edge = (self.agent_cursor == 0 if up else
+                           self.agent_cursor == len(agents) - 1)
+                if at_edge:
+                    self._shift_agent_to_adjacent_ws(name, up)
+                else:
+                    self.store.move_agent(self.selected_ws, name,
+                                          -1 if up else 1)
+                    self.agent_cursor += -1 if up else 1
         elif ch in ("\r", "\n") or (isinstance(ch, int)
                                     and ch == curses.KEY_ENTER):
             if agents:
@@ -349,6 +350,25 @@ class App:
             self._toggle_agent()
         elif ch == "x":
             self._stop_agent()
+
+    def _shift_agent_to_adjacent_ws(self, agent_name, up):
+        """Envoie un agent au workspace adjacent et le garde sélectionné.
+
+        PageUp sur le premier agent l'envoie à la fin du workspace
+        précédent ; PageDown sur le dernier agent l'envoie au début du
+        workspace suivant. Sans workspace adjacent, rien ne se passe.
+        """
+        names = self.store.names()
+        i = names.index(self.selected_ws)
+        j = i - 1 if up else i + 1
+        if not 0 <= j < len(names):
+            return
+        target = names[j]
+        index = len(self.store.get(target)["agents"]) if up else 0
+        self.store.move_agent_to(self.selected_ws, agent_name, target, index)
+        self.selected_agent = agent_name
+        self._select_ws(target)
+        self.agent_cursor = (len(self._agents()) - 1) if up else 0
 
     def _terminal_key(self, ch):
         s = self._current_session()
