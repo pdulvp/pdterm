@@ -8,7 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from pdterm.session import Session  # noqa: E402
+from pdterm.session import (Session, _prune_logs, launch_log_dir,  # noqa: E402
+                            list_launches, read_launch_tail)
 
 
 def wait_for(predicate, timeout=5.0):
@@ -169,6 +170,42 @@ class SessionTest(unittest.TestCase):
                             for row in s.emulator.grid)))
         finally:
             s.kill()
+
+    def test_journal_de_lancement(self):
+        """Les sorties du PTY sont journalisées jusqu'à la mort du agent."""
+        os.environ["XDG_STATE_HOME"] = self.dir
+        log_dir = launch_log_dir("ws", "test")
+        s = Session("ws", self.dir, "test",
+                    "echo bonjour ; echo erreur >&2", cols=40, rows=10,
+                    log_dir=log_dir)
+        try:
+            self.assertTrue(wait_for(
+                lambda: "bonjour" in "".join(c[0] for row in s.emulator.grid
+                                             for c in row)))
+        finally:
+            s.kill()
+        self.assertTrue(wait_for(lambda: list_launches("ws", "test")))
+        logs = list_launches("ws", "test")
+        self.assertEqual(len(logs), 1)
+        self.assertTrue(logs[0].endswith(".log"))
+        text = read_launch_tail("ws", "test", logs[0])
+        self.assertIn("bonjour", text)
+        self.assertIn("erreur", text)
+        self.assertFalse(os.path.exists(os.path.join(log_dir,
+                                                     logs[0] + ".part")))
+
+    def test_purge_des_anciens_journaux(self):
+        log_dir = os.path.join(self.dir, "logs")
+        os.makedirs(log_dir)
+        for i in range(12):
+            with open(os.path.join(log_dir, "20260101-0000%02d-1.log" % i),
+                      "w") as f:
+                f.write("x")
+        _prune_logs(log_dir)
+        restants = sorted(f for f in os.listdir(log_dir)
+                          if f.endswith(".log"))
+        self.assertEqual(len(restants), 10)
+        self.assertEqual(restants[0], "20260101-000002-1.log")
 
 
 if __name__ == "__main__":

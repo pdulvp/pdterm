@@ -9,7 +9,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pdterm.store import Store  # noqa: E402
-from pdterm.ui import ESCAPE_KEYS, App, _fmt_hm, _parse_hm  # noqa: E402
+from pdterm.ui import (ESCAPE_KEYS, App, _fmt_hm, _parse_hm,  # noqa: E402
+                       _strip_ansi)
 
 
 class TestEscapeKeys(unittest.TestCase):
@@ -164,6 +165,11 @@ class TestDurees(unittest.TestCase):
         self.assertEqual(_fmt_hm(150), "2h30")
         self.assertEqual(_fmt_hm(45), "45 min")
         self.assertEqual(_fmt_hm(60), "1h00")
+
+    def test_strip_ansi(self):
+        text = _strip_ansi(
+            "\x1b[31mrouge\x1b[0m \x1b]0;titre\x07suite\r\nfin\r")
+        self.assertEqual(text, "rouge suite\nfin\n")
 
 
 class TestPlanification(unittest.TestCase):

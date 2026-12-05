@@ -9,6 +9,7 @@ jour, historique compris.
 
 import fcntl
 import os
+import re
 import select
 import shutil
 import signal
@@ -22,6 +23,69 @@ from contextlib import contextmanager
 from .vt import Terminal
 
 READ_CHUNK = 65536
+
+# Nombre de lancements conservés par agent dans le dossier de journaux.
+KEEP_LAUNCHES = 10
+
+
+def _sanitize(name):
+    """Rend un nom utilisable comme dossier de journal."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name) or "_"
+
+
+def launch_log_dir(ws_name, agent_name):
+    """Dossier des journaux de lancement d'un agent.
+
+    ~/.local/state/pdterm/logs/<espace>/<agent>, surchargeable par
+    XDG_STATE_HOME comme le veut la convention.
+    """
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
+        "~/.local/state")
+    return os.path.join(base, "pdterm", "logs",
+                        _sanitize(ws_name), _sanitize(agent_name))
+
+
+def _prune_logs(directory, keep=KEEP_LAUNCHES):
+    """Ne garde que les `keep` journaux les plus récents du dossier."""
+    try:
+        logs = sorted(f for f in os.listdir(directory)
+                      if f.endswith(".log"))
+    except OSError:
+        return
+    for name in logs[:max(0, len(logs) - keep)]:
+        try:
+            os.unlink(os.path.join(directory, name))
+        except OSError:
+            pass
+
+
+def list_launches(ws_name, agent_name, keep=KEEP_LAUNCHES):
+    """Les `keep` derniers journaux d'un agent, plus récents d'abord."""
+    directory = launch_log_dir(ws_name, agent_name)
+    try:
+        logs = sorted(f for f in os.listdir(directory)
+                      if f.endswith(".log"))
+    except OSError:
+        return []
+    return list(reversed(logs))[:keep]
+
+
+def read_launch_tail(ws_name, agent_name, filename, nbytes=65536):
+    """La fin d'un journal de lancement, décodée en texte.
+
+    Les séquences d'échappement ANSI sont retirées : le journal brut
+    du PTY n'est pas affichable tel quel dans l'interface.
+    """
+    path = os.path.join(launch_log_dir(ws_name, agent_name), filename)
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - nbytes))
+            data = f.read()
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
 
 # Durée de silence (sortie et CPU) avant de considérer un agent au repos,
 # et période d'échantillonnage de la consommation CPU.
@@ -65,13 +129,27 @@ class Session:
     """
 
     def __init__(self, workspace_name, workspace_path, agent_name, command,
-                 cols=80, rows=24, cwd=None, extra_env=None):
+                 cols=80, rows=24, cwd=None, extra_env=None, log_dir=None):
         self.workspace_name = workspace_name
         self.workspace_path = workspace_path
         self.agent_name = agent_name
         self.command = command
         self.state = "running"
         self.exit_code = None
+        # Journal de lancement : chaque bloc lu du PTY y est appendu par
+        # le thread lecteur ; finalisé (renommé) à la mort du processus.
+        self.log_path = None
+        self._log_file = None
+        if log_dir:
+            try:
+                os.makedirs(log_dir, exist_ok=True)
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                self.log_path = os.path.join(
+                    log_dir, "%s-%d.log" % (stamp, os.getpid()))
+                self._log_file = open(self.log_path + ".part", "wb")
+            except OSError:
+                self.log_path = None
+                self._log_file = None
 
         self.master_fd, slave_fd = os.openpty()
         self._set_winsize(cols, rows)
@@ -150,6 +228,41 @@ class Session:
 
     def _pump(self):
         """Lit le PTY en boucle et nourrit l'émulateur."""
+        try:
+            self._pump_once()
+        finally:
+            self._close_master()
+            self._finalize_log()
+
+    def _log_write(self, data):
+        """Append un bloc brut du PTY au journal du lancement."""
+        f = self._log_file
+        if f is None:
+            return
+        try:
+            f.write(data)
+            f.flush()
+        except OSError:
+            pass
+
+    def _finalize_log(self):
+        """Termine le journal : fermé, renommé, ancien purgé."""
+        f = self._log_file
+        if f is None:
+            return
+        self._log_file = None
+        try:
+            f.close()
+        except OSError:
+            pass
+        if self.log_path:
+            try:
+                os.replace(self.log_path + ".part", self.log_path)
+            except OSError:
+                pass
+            _prune_logs(os.path.dirname(self.log_path))
+
+    def _pump_once(self):
         while True:
             if self._stop.is_set():
                 break
@@ -165,6 +278,7 @@ class Session:
             if not data:
                 break
             self.last_output = time.monotonic()
+            self._log_write(data)
             with self._lock:
                 self.emulator.feed(data)
         with self._lock:
@@ -178,6 +292,7 @@ class Session:
                     if not data:
                         break
                     self.last_output = time.monotonic()
+                    self._log_write(data)
                     self.emulator.feed(data)
             except OSError:
                 pass

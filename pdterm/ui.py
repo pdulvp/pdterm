@@ -16,7 +16,7 @@ import re
 import time
 
 from . import vt
-from .session import Session
+from .session import Session, launch_log_dir, list_launches, read_launch_tail
 
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
@@ -118,6 +118,21 @@ def _fmt_prompt_hm(minutes):
     return "%d:%02d" % (h, m)
 
 
+# Séquences d'échappement ANSI des journaux bruts du PTY : CSI, OSC et
+# séquences simples. Retirées avant affichage dans l'interface.
+ANSI_RE = re.compile(
+    r"\x1b\[[0-9;?<=>!]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b[@-Z\\-_]"
+)
+
+
+def _strip_ansi(text):
+    """Retire les séquences ANSI et ramène les retours chariot à \n."""
+    text = ANSI_RE.sub("", text)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class App:
     """Boucle principale : dessin, clavier, souris."""
 
@@ -144,6 +159,7 @@ class App:
         self._panel_consumed = False
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
+        self.launch_sel = None      # lancement affiché dans l'historique
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -562,12 +578,12 @@ class App:
         if not (tx <= mx < tx + tw and ty <= my < ty + th):
             return
         s = self._current_session()
+        if s is None or not s.is_running():
+            self._click_history(mx, my)
+            return
         col = mx - tx
         row = my - ty
         self.focus = "terminal"
-        if s is None or not s.is_running():
-            self._say("agent arrêté — [s] ou Entrée démarre")
-            return
         with s.view() as emu:
             mouse_on = emu.mouse_enabled()
             in_alt = emu.alt is not None
@@ -601,6 +617,20 @@ class App:
             if self.clipboard and s.is_running():
                 with s.view() as emu:
                     s.write(emu.paste(self.clipboard))
+
+    def _click_history(self, mx, my):
+        """Clic dans la vue d'historique : choisir le lancement à lire."""
+        lay = self._layout()
+        lst, _ = self._history_rects(lay["term"])
+        ly, lx, lw, lh = lst
+        if lx <= mx < lx + lw and ly <= my < ly + lh:
+            launches = list_launches(self.selected_ws or "",
+                                     self.selected_agent or "")
+            idx = my - ly - 1
+            if 0 <= idx < len(launches):
+                self.launch_sel = launches[idx]
+            return
+        self._say("agent arrêté — [s] ou Entrée démarre")
 
     def _forward_mouse(self, s, bstate, col, row):
         with s.view() as emu:
@@ -693,7 +723,9 @@ class App:
                                          cols=w, rows=h,
                                          cwd=os.path.expanduser(
                                              agent.get("cwd") or ""),
-                                         extra_env=agent.get("env"))
+                                         extra_env=agent.get("env"),
+                                         log_dir=launch_log_dir(
+                                             ws["name"], agent["name"]))
         except OSError as e:
             self._say("démarrage impossible : %s" % e)
             return False
@@ -1344,8 +1376,9 @@ class App:
         s = self.stdscr
         ty, tx, tw, th = rect
         sess = self._current_session()
-        if sess is None:
-            self._draw_terminal_placeholder(rect)
+        if sess is None or not sess.is_running():
+            # Agent arrêté : derniers lancements et journal.
+            self._draw_history(rect)
             return
         with sess.view() as emu:
             lines = emu.visible_lines(self.scroll_offset)
@@ -1381,31 +1414,80 @@ class App:
                         ch = " "
                     self._safe_addstr(s, ty + py, tx + px, ch, a)
 
-    def _draw_terminal_placeholder(self, rect):
-        s = self.stdscr
+    @staticmethod
+    def _launch_label(filename):
+        """Horodatage lisible d'un nom de journal, sinon le nom brut."""
+        parts = filename.split("-")
+        if len(parts) >= 2:
+            try:
+                t = time.strptime("-".join(parts[:2]), "%Y%m%d-%H%M%S")
+                return time.strftime("%Y-%m-%d %H:%M:%S", t)
+            except ValueError:
+                pass
+        return filename
+
+    def _history_rects(self, rect):
+        """Deux panneaux dans la zone terminal : liste en haut, journal
+        en bas."""
         ty, tx, tw, th = rect
+        h1 = min(13, max(3, th // 3))
+        return (ty, tx, tw, h1), (ty + h1, tx, tw, th - h1)
+
+    def _draw_history(self, rect):
+        """Vue d'un agent arrêté : derniers lancements et journal."""
+        s = self.stdscr
+        lst, logr = self._history_rects(rect)
+        ly, lx, lw, lh = lst
         if self.selected_ws is None:
-            msg = "Créez un espace de travail ([a] en haut à gauche)"
-        elif self.selected_agent is None:
-            msg = "Sélectionnez un agent ([Entrée] dans la liste)"
-        else:
-            agent = None
-            for a in self._agents():
-                if a["name"] == self.selected_agent:
-                    agent = a
-                    break
-            sess = self._current_session()
-            if sess is not None and not sess.is_running():
-                msg = ("Agent « %s » terminé (code %s) — [s] relance"
-                       % (self.selected_agent, sess.exit_code))
+            self._safe_addstr(s, ly + 1, lx + 1,
+                              "Créez un espace de travail "
+                              "([a] en haut à gauche)", curses.A_DIM)
+            return
+        agent = self._scheduled_agent() if self.selected_agent else None
+        if agent is None:
+            self._safe_addstr(s, ly + 1, lx + 1,
+                              "Sélectionnez un agent ([Entrée] dans la liste)",
+                              curses.A_DIM)
+            return
+        launches = list_launches(self.selected_ws, self.selected_agent)
+        if launches and self.launch_sel not in launches:
+            self.launch_sel = launches[0]
+        if not launches:
+            self.launch_sel = None
+        # Panneau du haut : les 10 derniers lancements.
+        self._safe_addstr(s, ly, lx, " Lancements ", self._ui_attr())
+        self._safe_addstr(s, ly, lx + 13, "─" * max(0, lw - 14))
+        if not launches:
+            self._safe_addstr(s, ly + 1, lx + 1,
+                              "(aucun lancement enregistré)", curses.A_DIM)
+        for i, name in enumerate(launches[:lh - 1]):
+            mark = "\u203a" if name == self.launch_sel else " "
+            line = (" %s %s " % (mark, self._launch_label(name)))
+            line = line[:lw].ljust(lw)
+            if name == self.launch_sel:
+                self._safe_addstr(s, ly + 1 + i, lx, line, self._ui_attr())
             else:
-                msg = ("Agent « %s » arrêté — [s] ou Entrée démarre"
-                       % self.selected_agent)
-                if agent:
-                    msg += " — commande : %s" % agent["command"]
-        center = ty + th // 2
-        self._safe_addstr(s, center, tx + 2,
-                          msg[:max(0, tw - 4)], curses.A_DIM)
+                self._safe_addstr(s, ly + 1 + i, lx, line)
+        # Panneau du bas : journal du lancement choisi.
+        jy, jx, jw, jh = logr
+        if jh < 2:
+            return
+        sess = self._current_session()
+        label = (self._launch_label(self.launch_sel)
+                 if self.launch_sel else "aucun")
+        if sess is not None and not sess.is_running():
+            label += " — terminé (code %s)" % sess.exit_code
+        self._safe_addstr(s, jy, jx, " Journal %s " % label, self._ui_attr())
+        self._safe_addstr(s, jy, jx + len(" Journal %s " % label) - 1,
+                          "─" * max(0, jw - len(" Journal %s " % label)))
+        text = ""
+        if self.launch_sel:
+            text = _strip_ansi(read_launch_tail(self.selected_ws,
+                                                self.selected_agent,
+                                                self.launch_sel))
+        lines = text.split("\n")[-(jh - 1):] if text else []
+        for i, line in enumerate(lines):
+            self._safe_addstr(s, jy + 1 + i, jx + 1, line[:jw - 2])
 
     def _norm_selection(self):
         if not self.selection:
