@@ -291,6 +291,14 @@ class App:
             self.ws_cursor = min(max(0, len(names) - 1), self.ws_cursor + 1)
             if names:
                 self._select_ws(names[self.ws_cursor])
+        elif isinstance(ch, int) and ch == curses.KEY_PPAGE:
+            if self.selected_ws:
+                self.store.move_workspace(self.selected_ws, -1)
+                self.ws_cursor = self.store.names().index(self.selected_ws)
+        elif isinstance(ch, int) and ch == curses.KEY_NPAGE:
+            if self.selected_ws:
+                self.store.move_workspace(self.selected_ws, 1)
+                self.ws_cursor = self.store.names().index(self.selected_ws)
         elif ch in ("\r", "\n") or (isinstance(ch, int)
                                     and ch == curses.KEY_ENTER):
             if names:
@@ -313,6 +321,17 @@ class App:
             self.agent_cursor = max(0, self.agent_cursor - 1)
         elif isinstance(ch, int) and ch == curses.KEY_DOWN:
             self.agent_cursor = min(max(0, len(agents) - 1), self.agent_cursor + 1)
+        elif isinstance(ch, int) and ch == curses.KEY_PPAGE:
+            if agents and self.selected_ws:
+                self.store.move_agent(self.selected_ws,
+                                      agents[self.agent_cursor]["name"], -1)
+                self.agent_cursor = max(0, self.agent_cursor - 1)
+        elif isinstance(ch, int) and ch == curses.KEY_NPAGE:
+            if agents and self.selected_ws:
+                self.store.move_agent(self.selected_ws,
+                                      agents[self.agent_cursor]["name"], 1)
+                self.agent_cursor = min(max(0, len(agents) - 1),
+                                        self.agent_cursor + 1)
         elif ch in ("\r", "\n") or (isinstance(ch, int)
                                     and ch == curses.KEY_ENTER):
             if agents:
@@ -1245,8 +1264,10 @@ class App:
             msg = "(historique −%d) %s" % (self.scroll_offset, msg)
         if self.focus == "terminal":
             hint = "Maj+Tab : sortir du terminal"
+        elif self.focus == "workspaces":
+            hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'espace"
         else:
-            hint = "Tab : focus suivant"
+            hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'agent"
         tail = hint
         self._safe_addstr(s, sy, max(x, sw - len(tail) - 1), tail, curses.A_DIM)
         if msg:

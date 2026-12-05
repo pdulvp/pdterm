@@ -98,6 +98,46 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s.names(), [])
         self.assertTrue(os.path.exists(self.path + ".corrupt"))
 
+    def test_move_workspace_order_and_persistence(self):
+        s = self.store()
+        for name in ("a", "b", "c"):
+            s.add_workspace(name, self.dir)
+        s.move_workspace("c", -1)
+        self.assertEqual(s.names(), ["a", "c", "b"])
+        s.move_workspace("a", 1)
+        self.assertEqual(s.names(), ["c", "a", "b"])
+        s2 = self.store()  # rechargement depuis le disque
+        self.assertEqual(s2.names(), ["c", "a", "b"])
+
+    def test_move_workspace_bounds(self):
+        """Aux bornes de la liste, le déplacement ne fait rien."""
+        s = self.store()
+        for name in ("a", "b"):
+            s.add_workspace(name, self.dir)
+        s.move_workspace("a", -1)
+        self.assertEqual(s.names(), ["a", "b"])
+        s.move_workspace("b", 1)
+        self.assertEqual(s.names(), ["a", "b"])
+
+    def test_move_agent_order_and_persistence(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        for name in ("a", "b", "c"):
+            s.add_agent("dev", name, name)
+        s.move_agent("dev", "c", -1)
+        self.assertEqual([a["name"] for a in s.get("dev")["agents"]],
+                         ["a", "c", "b"])
+        s.move_agent("dev", "a", 1)
+        self.assertEqual([a["name"] for a in s.get("dev")["agents"]],
+                         ["c", "a", "b"])
+        s2 = self.store()
+        self.assertEqual([a["name"] for a in s2.get("dev")["agents"]],
+                         ["c", "a", "b"])
+        with self.assertRaises(ValueError):
+            s.move_agent("dev", "inconnu", -1)
+        with self.assertRaises(ValueError):
+            s.move_agent("inconnu", "a", -1)
+
 
 if __name__ == "__main__":
     unittest.main()

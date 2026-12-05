@@ -122,6 +122,34 @@ class Store:
         ws["name"] = new
         self._save()
 
+    def move_workspace(self, name, delta):
+        """Déplace un workspace de delta positions (négatif = vers le haut)."""
+        ws = self.get(name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % name)
+        i = self.workspaces.index(ws)
+        j = min(max(0, i + delta), len(self.workspaces) - 1)
+        if j != i:
+            self.workspaces.remove(ws)
+            self.workspaces.insert(j, ws)
+            self._save()
+
+    def move_agent(self, ws_name, agent_name, delta):
+        """Déplace un agent de delta positions (négatif = vers le haut)."""
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                i = ws["agents"].index(a)
+                j = min(max(0, i + delta), len(ws["agents"]) - 1)
+                if j != i:
+                    ws["agents"].remove(a)
+                    ws["agents"].insert(j, a)
+                    self._save()
+                return
+        raise ValueError("agent inconnu : %s" % agent_name)
+
     # -- agents ---------------------------------------------------------------
 
     def add_agent(self, ws_name, agent_name, command, cwd=None, env=None):

@@ -1,9 +1,15 @@
 """Tests de la table des séquences d'échappement de l'interface."""
 
 import curses
+import os
+import sys
+import tempfile
 import unittest
 
-from pdterm.ui import ESCAPE_KEYS
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from pdterm.store import Store  # noqa: E402
+from pdterm.ui import ESCAPE_KEYS, App  # noqa: E402
 
 
 class TestEscapeKeys(unittest.TestCase):
@@ -31,6 +37,54 @@ class TestEscapeKeys(unittest.TestCase):
         """Une séquence inconnue ne doit pas être traduite (transmise au PTY)."""
         self.assertNotIn("\x1b[99~", ESCAPE_KEYS)
         self.assertNotIn("\x1bX", ESCAPE_KEYS)
+
+
+class TestDeplacementPageUpDown(unittest.TestCase):
+    """PageUp / PageDown déplacent le workspace ou l'agent sélectionné."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        for name in ("a", "b", "c"):
+            self.store.add_workspace(name, self.dir)
+        for name in ("a1", "a2", "a3"):
+            self.store.add_agent("a", name, name)
+        self.app = App(None, self.store)
+
+    def test_pageup_pagedown_deplace_workspace(self):
+        self.app._select_ws("c")
+        self.app._key_workspaces(curses.KEY_PPAGE)
+        self.assertEqual(self.store.names(), ["a", "c", "b"])
+        self.assertEqual(self.app.ws_cursor, 1)
+        self.app._key_workspaces(curses.KEY_NPAGE)
+        self.assertEqual(self.store.names(), ["a", "b", "c"])
+        self.assertEqual(self.app.ws_cursor, 2)
+
+    def test_pageup_pagedown_bornes_workspace(self):
+        self.app._select_ws("a")
+        self.app._key_workspaces(curses.KEY_PPAGE)
+        self.assertEqual(self.store.names(), ["a", "b", "c"])
+        self.assertEqual(self.app.ws_cursor, 0)
+
+    def test_pageup_pagedown_deplace_agent(self):
+        self.app._select_ws("a")
+        self.app.agent_cursor = 2
+        self.app._key_agents(curses.KEY_PPAGE)
+        self.assertEqual([a["name"] for a in self.store.get("a")["agents"]],
+                         ["a1", "a3", "a2"])
+        self.assertEqual(self.app.agent_cursor, 1)
+        self.app._key_agents(curses.KEY_NPAGE)
+        self.assertEqual([a["name"] for a in self.store.get("a")["agents"]],
+                         ["a1", "a2", "a3"])
+        self.assertEqual(self.app.agent_cursor, 2)
+
+    def test_pageup_pagedown_bornes_agent(self):
+        self.app._select_ws("a")
+        self.app.agent_cursor = 0
+        self.app._key_agents(curses.KEY_PPAGE)
+        self.assertEqual([a["name"] for a in self.store.get("a")["agents"]],
+                         ["a1", "a2", "a3"])
+        self.assertEqual(self.app.agent_cursor, 0)
 
 
 if __name__ == "__main__":
