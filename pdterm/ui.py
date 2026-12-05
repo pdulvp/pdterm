@@ -13,6 +13,7 @@ la molette (historique ou application), la sélection et le collage.
 import curses
 import os
 import re
+import sys
 import time
 
 from . import vt
@@ -39,6 +40,25 @@ ESCAPE_KEYS = {
     "\x1b[5~": curses.KEY_PPAGE,
     "\x1b[6~": curses.KEY_NPAGE,
 }
+
+# Collage entre crochets (mode 2004) : marqueurs d'ouverture et de
+# fermeture envoyés par le terminal autour du texte du presse-papiers.
+PASTE_START = "\x1b[200~"
+PASTE_END = "\x1b[201~"
+
+
+def _paste_text(text):
+    """Texte collé adapté à un champ de formulaire.
+
+    Tabulations en espaces, caractères de contrôle retirés : coller ne
+    doit ni valider la boîte (fin de ligne), ni l'annuler (échappement),
+    ni y déclencher une commande. Les marqueurs résiduels du mode 2004
+    sont retirés aussi (collage reçu sans négociation préalable).
+    """
+    text = text.replace(PASTE_START, "").replace(PASTE_END, "")
+    text = text.replace("\t", " ")
+    return "".join(c for c in text
+                   if 32 <= ord(c) < 127 or ord(c) > 160)
 
 # Les 16 couleurs de base, valeurs xterm, pour les terminaux 8 couleurs.
 BASE_16 = [
@@ -183,9 +203,24 @@ class App:
             pass
         self.colors_n = curses.COLORS if curses.has_colors() else 8
 
+        # Collage entre crochets : le terminal encadre le presse-papiers,
+        # l'interface le reçoit d'un bloc au lieu d'une pluie de touches.
+        try:
+            os.write(sys.stdout.fileno(), b"\x1b[?2004h")
+        except OSError:
+            pass
+        try:
+            self._loop()
+        finally:
+            try:
+                os.write(sys.stdout.fileno(), b"\x1b[?2004l")
+            except OSError:
+                pass
+
+    def _loop(self):
+        s = self.stdscr
         if not self.store.names():
             self._add_workspace(initial=True)
-
         s.timeout(80)
         while self.running:
             self._check_schedules()
@@ -225,9 +260,37 @@ class App:
                     self._pending_keys.append(nxt)
                     break
                 seq += nxt
+                if seq == PASTE_START:
+                    return self._read_paste(s)
         finally:
             s.timeout(80)
         return ESCAPE_KEYS.get(seq, seq)
+
+    @staticmethod
+    def _read_paste(s):
+        r"""Lit un collage entre crochets jusqu'au marqueur de fin.
+
+        Renvoie un événement (« paste », texte) : le contenu brut, sans
+        les marqueurs 2004. Le marqueur de fin manque (collage coupé,
+        terminal sans mode 2004) : ce qui est arrivé fait le texte.
+        """
+        s.timeout(50)
+        seq = ""
+        try:
+            while True:
+                try:
+                    nxt = s.get_wch()
+                except curses.error:
+                    break
+                if not isinstance(nxt, str):
+                    continue
+                seq += nxt
+                if seq.endswith(PASTE_END):
+                    seq = seq[:-len(PASTE_END)]
+                    break
+        finally:
+            s.timeout(80)
+        return ("paste", seq)
 
     # -- utilitaires ----------------------------------------------------------------
 
@@ -298,6 +361,9 @@ class App:
     # -- clavier ----------------------------------------------------------------------
 
     def _handle_key(self, ch):
+        if isinstance(ch, tuple) and ch and ch[0] == "paste":
+            self._handle_paste(ch[1])
+            return
         if isinstance(ch, int):
             if ch == curses.KEY_MOUSE:
                 self._handle_mouse()
@@ -429,6 +495,25 @@ class App:
         self.selected_agent = agent_name
         self._select_ws(target)
         self.agent_cursor = (len(self._agents()) - 1) if up else 0
+
+    def _handle_paste(self, text):
+        """Texte collé hors formulaires : vers le PTY si le terminal a le focus.
+
+        Les fins de ligne deviennent des retours chariot, et le collage
+        est re-encadré (mode 2004) si l'agent les a demandés — c'est le
+        terminal de l'agent, pas pdterm, qui décide.
+        """
+        if self.focus != "terminal":
+            return
+        s = self._current_session()
+        if s is None or not s.is_running():
+            return
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = text.replace("\n", "\r")
+        with s.view() as emu:
+            if emu.bracketed_paste:
+                text = PASTE_START + text + PASTE_END
+        s.write(text.encode("utf-8"))
 
     def _terminal_key(self, ch):
         s = self._current_session()
@@ -1045,7 +1130,11 @@ class App:
         win = curses.newwin(h, w, y, x)
         win.keypad(True)
         text = initial
-        curses.curs_set(1)
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass
+        self._mouse_passthrough(False)
         try:
             while True:
                 win.erase()
@@ -1066,6 +1155,9 @@ class App:
                         return text
                     elif ch == curses.KEY_RESIZE:
                         return self._prompt(title, text, hint)
+                elif isinstance(ch, tuple) and ch and ch[0] == "paste":
+                    room = max(0, w - 6 - len(text))
+                    text += _paste_text(ch[1])[:room]
                 else:
                     if ch in ("\r", "\n"):
                         return text
@@ -1076,7 +1168,11 @@ class App:
                     elif ord(ch) >= 32 and len(text) < w - 6:
                         text += ch
         finally:
-            curses.curs_set(0)
+            self._mouse_passthrough(True)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
 
     def _confirm(self, question):
         rows, cols = self.stdscr.getmaxyx()
@@ -1086,25 +1182,29 @@ class App:
         x = (cols - w) // 2
         win = curses.newwin(h, w, y, x)
         win.keypad(True)
-        while True:
-            win.erase()
-            win.border()
-            self._safe_addstr(win, 1, 2, question[:w - 4], curses.A_BOLD)
-            self._safe_addstr(win, 3, 2, "[o] oui   [n] non — Entrée : oui",
-                              curses.A_DIM)
-            win.refresh()
-            ch = win.get_wch()
-            if isinstance(ch, str):
-                if ch in "oOyY":
+        self._mouse_passthrough(False)
+        try:
+            while True:
+                win.erase()
+                win.border()
+                self._safe_addstr(win, 1, 2, question[:w - 4], curses.A_BOLD)
+                self._safe_addstr(win, 3, 2, "[o] oui   [n] non — Entrée : oui",
+                                  curses.A_DIM)
+                win.refresh()
+                ch = win.get_wch()
+                if isinstance(ch, str):
+                    if ch in "oOyY":
+                        return True
+                    if ch in "nN" or ch == "\x1b":
+                        return False
+                    if ch in ("\r", "\n"):
+                        return True
+                elif ch in (curses.KEY_ENTER, 10, 13):
                     return True
-                if ch in "nN" or ch == "\x1b":
-                    return False
-                if ch in ("\r", "\n"):
-                    return True
-            elif ch in (curses.KEY_ENTER, 10, 13):
-                return True
-            elif ch == curses.KEY_RESIZE:
-                return self._confirm(question)
+                elif ch == curses.KEY_RESIZE:
+                    return self._confirm(question)
+        finally:
+            self._mouse_passthrough(True)
 
     def _agent_form(self, title, values, original_name=None):
         """Formulaire modal des réglages d'un agent, création comme édition.
@@ -1129,6 +1229,13 @@ class App:
         error = ""
         prefix = labw + 5        # « Nom      : »
         visw = max(4, w - prefix - 4)
+
+        def insert(c):
+            """Insère un caractère à la position du curseur."""
+            v = vals[cur][0]
+            p = pos[cur]
+            vals[cur][0] = v[:p] + c + v[p:]
+            pos[cur] = p + 1
 
         def render():
             win.erase()
@@ -1182,63 +1289,95 @@ class App:
                 vals[cur][0] = v[:p - 1] + v[p:]
                 pos[cur] = p - 1
 
-        while True:
-            render()
-            ch = self._next_key(win)
-            if ch is None:
-                continue
-            if isinstance(ch, int):
-                if ch in (curses.KEY_ENTER, 10, 13):
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass
+        self._mouse_passthrough(False)
+        try:
+            while True:
+                render()
+                ch = self._next_key(win)
+                if ch is None:
+                    continue
+                if isinstance(ch, tuple) and ch and ch[0] == "paste":
+                    # Presse-papiers inséré au curseur : coller ne doit
+                    # ni valider (fin de ligne) ni annuler (échappement).
+                    for c in _paste_text(ch[1]):
+                        insert(c)
+                    error = ""
+                    continue
+                if isinstance(ch, int):
+                    if ch in (curses.KEY_ENTER, 10, 13):
+                        res = validate()
+                        if res is not None:
+                            return res
+                        continue
+                    if ch in (curses.KEY_DOWN, curses.KEY_BTAB):
+                        cur = (cur + 1) % len(labels)
+                        pos[cur] = min(pos[cur], len(vals[cur][0]))
+                    elif ch == curses.KEY_UP:
+                        cur = (cur - 1) % len(labels)
+                        pos[cur] = min(pos[cur], len(vals[cur][0]))
+                    elif ch == curses.KEY_LEFT:
+                        pos[cur] = max(0, pos[cur] - 1)
+                    elif ch == curses.KEY_RIGHT:
+                        pos[cur] = min(len(vals[cur][0]), pos[cur] + 1)
+                    elif ch == curses.KEY_HOME:
+                        pos[cur] = 0
+                    elif ch == curses.KEY_END:
+                        pos[cur] = len(vals[cur][0])
+                    elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                        backspace()
+                        error = ""
+                    elif ch == curses.KEY_DC:
+                        p = pos[cur]
+                        v = vals[cur][0]
+                        vals[cur][0] = v[:p] + v[p + 1:]
+                    continue
+                if ch == "\x1b":
+                    return None
+                if ch in ("\r", "\n"):
+                    # Entrée peut arriver en caractère de contrôle : mêmes
+                    # effets que la touche KEY_ENTER ci-dessus.
                     res = validate()
                     if res is not None:
                         return res
                     continue
-                if ch in (curses.KEY_DOWN, curses.KEY_BTAB):
-                    cur = (cur + 1) % len(labels)
-                    pos[cur] = min(pos[cur], len(vals[cur][0]))
-                elif ch == curses.KEY_UP:
-                    cur = (cur - 1) % len(labels)
-                    pos[cur] = min(pos[cur], len(vals[cur][0]))
-                elif ch == curses.KEY_LEFT:
-                    pos[cur] = max(0, pos[cur] - 1)
-                elif ch == curses.KEY_RIGHT:
-                    pos[cur] = min(len(vals[cur][0]), pos[cur] + 1)
-                elif ch == curses.KEY_HOME:
-                    pos[cur] = 0
-                elif ch == curses.KEY_END:
-                    pos[cur] = len(vals[cur][0])
-                elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                if ch in ("\x7f", "\b"):
                     backspace()
                     error = ""
-                elif ch == curses.KEY_DC:
-                    p = pos[cur]
-                    v = vals[cur][0]
-                    vals[cur][0] = v[:p] + v[p + 1:]
-                continue
-            if ch == "\x1b":
-                return None
-            if ch in ("\r", "\n"):
-                # Entrée peut arriver en caractère de contrôle : mêmes
-                # effets que la touche KEY_ENTER ci-dessus.
-                res = validate()
-                if res is not None:
-                    return res
-                continue
-            if ch in ("\x7f", "\b"):
-                backspace()
-                error = ""
-                continue
-            if ch == "\t":
-                cur = (cur + 1) % len(labels)
-                pos[cur] = min(pos[cur], len(vals[cur][0]))
-                error = ""
-                continue
-            if len(ch) == 1 and (32 <= ord(ch) < 127 or ord(ch) > 160):
-                v = vals[cur][0]
-                p = pos[cur]
-                vals[cur][0] = v[:p] + ch + v[p:]
-                pos[cur] = p + 1
-                error = ""
+                    continue
+                if ch == "\t":
+                    cur = (cur + 1) % len(labels)
+                    pos[cur] = min(pos[cur], len(vals[cur][0]))
+                    error = ""
+                    continue
+                if len(ch) == 1 and (32 <= ord(ch) < 127 or ord(ch) > 160):
+                    insert(ch)
+                    error = ""
+        finally:
+            self._mouse_passthrough(True)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+
+    def _mouse_passthrough(self, enabled):
+        """Rend la souris au terminal hôte, ou la reprend.
+
+        Pendant une boîte modale, la souris n'est plus capturée par
+        pdterm : la sélection et la copie natives du terminal
+        redeviennent possibles dans la boîte.
+        """
+        try:
+            if enabled:
+                curses.mousemask(curses.ALL_MOUSE_EVENTS
+                                 | curses.REPORT_MOUSE_POSITION)
+            else:
+                curses.mousemask(0)
+        except curses.error:
+            pass
 
     def _safe_addstr(self, win_or_scr, y, x, text, attr=0):
         try:

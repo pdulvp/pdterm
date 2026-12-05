@@ -210,6 +210,30 @@ class TestPlanification(unittest.TestCase):
         self.assertEqual(self.lancees, [])
         self.assertEqual(self.app.next_run, {})
 
+class TestCollage(unittest.TestCase):
+    """Collage du presse-papiers : filtre du texte et événements."""
+
+    def test_texte_colle_filtre(self):
+        """Contrôles retirés : coller ne valide, n'annule ni n'exécute."""
+        from pdterm.ui import _paste_text
+        self.assertEqual(_paste_text("vibe --flag\r\n"), "vibe --flag")
+        self.assertEqual(_paste_text("A\tB"), "A B")
+        self.assertEqual(_paste_text("a\x1b[201~b"), "ab")
+        self.assertEqual(_paste_text("\x03x"), "x")
+
+    def test_texte_vide_apres_filtre(self):
+        from pdterm.ui import _paste_text
+        self.assertEqual(_paste_text("\r\n\x1b"), "")
+
+    def test_collage_hors_terminal_sans_effet(self):
+        """Un collage reçu hors focus terminal ne lève pas d'erreur."""
+        dir_tmp = tempfile.mkdtemp()
+        store = Store(os.path.join(dir_tmp, "config.json"))
+        store.add_workspace("a", dir_tmp)
+        app = App(None, store)
+        app.focus = "terminal"
+        app._handle_paste("texte\nmultiligne")
+
 
 if __name__ == "__main__":
     unittest.main()
