@@ -1487,10 +1487,13 @@ class App:
             plain = prefix.ljust(max(0, lw - len(tag)))
             x_tag = lx + len(plain)
             if name == self.launch_sel:
-                self._safe_addstr(s, ly + 1 + i, lx, plain, self._ui_attr())
+                # Sélectionné : surlignage orange de l'interface, sans
+                # couleur propre pour l'étiquette.
+                self._safe_addstr(s, ly + 1 + i, lx, plain + tag,
+                                  self._ui_attr())
             else:
                 self._safe_addstr(s, ly + 1 + i, lx, plain)
-            self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
+                self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:
