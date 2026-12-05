@@ -1,9 +1,9 @@
 """Interface plein écran de pdterm, en curses.
 
-Disposition : la colonne de gauche porte les workspaces en haut et les
-agents en bas ; tout le reste de l'écran rend le terminal de l'agent
-affiché ; une barre d'état occupe la dernière ligne avec les actions et
-un bouton « Quitter » cliquable.
+Disposition : la colonne de gauche porte les workspaces en haut, les
+agents au milieu et la planification en bas ; tout le reste de l'écran
+rend le terminal de l'agent affiché ; une barre d'état occupe la
+dernière ligne avec les actions et un bouton « Quitter » cliquable.
 
 Ctrl+C et Ctrl+Z ne quittent jamais l'application (mode raw) : ils sont
 transmis au PTY uniquement quand le terminal a le focus. La souris gère
@@ -12,6 +12,7 @@ la molette (historique ou application), la sélection et le collage.
 
 import curses
 import os
+import re
 import time
 
 from . import vt
@@ -90,6 +91,33 @@ def _parse_env(text):
     return (env or None), None
 
 
+def _parse_hm(text):
+    """Analyse une durée « h:min », « h min » ou des minutes seules.
+
+    Renvoie (minutes, None) ou (None, message d'erreur).
+    """
+    parts = [p for p in re.split(r"[h:,;\s]+", text.strip()) if p]
+    if not parts or len(parts) > 2 or not all(p.isdigit() for p in parts):
+        return None, "durée : attendu « h:min », ex. 1:30 ou 90"
+    if len(parts) == 1:
+        return int(parts[0]), None
+    return int(parts[0]) * 60 + int(parts[1]), None
+
+
+def _fmt_hm(minutes):
+    """Durée en minutes lisible : « 2h30 », « 45 min »."""
+    h, m = divmod(minutes, 60)
+    if h:
+        return "%dh%02d" % (h, m)
+    return "%d min" % m
+
+
+def _fmt_prompt_hm(minutes):
+    """Durée en minutes sous forme saisissable « h:min »."""
+    h, m = divmod(minutes, 60)
+    return "%d:%02d" % (h, m)
+
+
 class App:
     """Boucle principale : dessin, clavier, souris."""
 
@@ -115,6 +143,7 @@ class App:
         self._panel_buttons = []    # (y, x0, x1, action) des panneaux
         self._panel_consumed = False
         self._pending_keys = []     # touches traduites lues trop tôt
+        self.next_run = {}          # (espace, agent) -> prochaine échéance
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -142,6 +171,7 @@ class App:
 
         s.timeout(80)
         while self.running:
+            self._check_schedules()
             self._draw()
             ch = self._next_key(s)
             if ch is None:
@@ -191,10 +221,15 @@ class App:
         # place le permet.
         sep = 1 if cols > left + 20 else 0
         h_top = max(3, (rows - 1) // 2)
+        # Section planification sous les agents ; masquée si l'écran
+        # est trop bas pour garder trois lignes d'agents.
+        sched_h = 4 if rows - 1 - h_top >= 7 else 0
         return {
             "rows": rows, "cols": cols,
             "ws": (0, 0, left - sep, h_top),
-            "ag": (h_top, 0, left - sep, rows - 1 - h_top),
+            "ag": (h_top, 0, left - sep, rows - 1 - h_top - sched_h),
+            "sched": (rows - 1 - sched_h, 0, left - sep, sched_h)
+                     if sched_h else None,
             "sep": (left - sep, rows - 1) if sep else None,
             "term": (0, left, cols - left, rows - 1),
             "status": (rows - 1, 0, cols, 1),
@@ -448,6 +483,12 @@ class App:
                 return
             self._click_list(lay["ag"], [a["name"] for a in self._agents()],
                              mx, my, "ag"); return
+        sched = lay.get("sched")
+        if sched:
+            cy, cx, cw, chh = sched
+            if cx <= mx < cx + cw and cy <= my < cy + chh:
+                self._click_panel_button(my, mx)
+                return
         self._click_terminal(mx, my, bstate)
 
     def _click_panel_button(self, my, mx):
@@ -468,6 +509,10 @@ class App:
                     self._start_agent()
                 elif action == "stop":
                     self._stop_agent()
+                elif action in ("sched_add", "sched_edit"):
+                    self._edit_schedule()
+                elif action == "sched_del":
+                    self._delete_schedule()
                 return
 
     def _click_list(self, rect, names, mx, my, which):
@@ -630,6 +675,30 @@ class App:
         if not same:
             s.resize(w, h)
 
+    def _spawn_session(self, ws, agent):
+        """Crée la session d'un agent, en remplaçant une session existante.
+
+        Ne touche ni à la sélection ni au focus ; renvoie True si la
+        session a pu être créée.
+        """
+        key = (ws["name"], agent["name"])
+        old = self.sessions.get(key)
+        if old is not None:
+            old.kill()
+            del self.sessions[key]
+        w, h = self._term_size()
+        try:
+            self.sessions[key] = Session(ws["name"], ws["path"],
+                                         agent["name"], agent["command"],
+                                         cols=w, rows=h,
+                                         cwd=os.path.expanduser(
+                                             agent.get("cwd") or ""),
+                                         extra_env=agent.get("env"))
+        except OSError as e:
+            self._say("démarrage impossible : %s" % e)
+            return False
+        return True
+
     def _start_agent(self, agent=None):
         ws = self._ws()
         if ws is None:
@@ -643,21 +712,9 @@ class App:
             agent = agents[self.agent_cursor]
         key = (ws["name"], agent["name"])
         old = self.sessions.get(key)
-        if old is not None:
-            if old.is_running():
-                return
-            old.kill()
-            del self.sessions[key]
-        w, h = self._term_size()
-        try:
-            self.sessions[key] = Session(ws["name"], ws["path"],
-                                         agent["name"], agent["command"],
-                                         cols=w, rows=h,
-                                         cwd=os.path.expanduser(
-                                             agent.get("cwd") or ""),
-                                         extra_env=agent.get("env"))
-        except OSError as e:
-            self._say("démarrage impossible : %s" % e)
+        if old is not None and old.is_running():
+            return
+        if not self._spawn_session(ws, agent):
             return
         self.selected_ws = ws["name"]
         self.selected_agent = agent["name"]
@@ -678,6 +735,105 @@ class App:
             self._stop_agent()
         else:
             self._start_agent()
+
+    # -- planification -----------------------------------------------------------------
+
+    def _check_schedules(self):
+        """Déclenche les démarrages planifiés, à chaque tour de boucle.
+
+        Pas un cron : les échéances vivent en mémoire, initialisées à
+        maintenant + intervalle — aucun rattrapage après un
+        redémarrage de pdterm. Un agent qui tourne est tué puis
+        relancé.
+        """
+        now = time.time()
+        for ws in self.store.workspaces:
+            for a in ws["agents"]:
+                sched = a.get("schedule")
+                if not sched:
+                    continue
+                key = (ws["name"], a["name"])
+                nxt = self.next_run.get(key)
+                if nxt is None:
+                    self.next_run[key] = now + sched["every"] * 60
+                elif now >= nxt:
+                    if self._spawn_session(ws, a):
+                        self._say("planification : agent « %s » lancé"
+                                  % a["name"])
+                    self.next_run[key] = time.time() + sched["every"] * 60
+
+    def _scheduled_agent(self):
+        """L'agent sélectionné dans l'espace sélectionné, ou None."""
+        for a in self._agents():
+            if a["name"] == self.selected_agent:
+                return a
+        return None
+
+    def _edit_schedule(self):
+        """Formulaire de planification de l'agent sélectionné.
+
+        Deux champs : délai avant le premier démarrage, puis intervalle
+        entre deux lancements. L'enregistrement repart de maintenant.
+        """
+        if self.selected_ws is None or self.selected_agent is None:
+            self._say("sélectionnez un agent")
+            return
+        agent = self._scheduled_agent()
+        if agent is None:
+            return
+        sched = agent.get("schedule")
+        if sched:
+            title = "Planification de « %s »" % self.selected_agent
+            first_init = _fmt_prompt_hm(sched["first"])
+            every_init = _fmt_prompt_hm(sched["every"])
+        else:
+            title = "Nouvelle planification de « %s »" % self.selected_agent
+            first_init = ""
+            every_init = ""
+        first_text = self._prompt(
+            title + " — délai du premier démarrage", initial=first_init,
+            hint="délai h:min ou minutes, ex. 0:10 ou 30")
+        if first_text is None:
+            return
+        first, err = _parse_hm(first_text)
+        if err:
+            self._say(err)
+            return
+        every_text = self._prompt(
+            title + " — intervalle entre deux lancements",
+            initial=every_init, hint="intervalle h:min, ex. 2:00")
+        if every_text is None:
+            return
+        every, err = _parse_hm(every_text)
+        if err:
+            self._say(err)
+            return
+        if every < 1:
+            self._say("l'intervalle doit valoir au moins une minute")
+            return
+        try:
+            self.store.set_schedule(self.selected_ws, self.selected_agent,
+                                    first, every)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.next_run[(self.selected_ws, self.selected_agent)] = \
+            time.time() + first * 60
+        self._say("planification enregistrée — premier démarrage "
+                  "dans %s" % _fmt_hm(first))
+
+    def _delete_schedule(self):
+        """Retire la planification de l'agent sélectionné."""
+        if self.selected_ws is None or self.selected_agent is None:
+            self._say("sélectionnez un agent")
+            return
+        agent = self._scheduled_agent()
+        if agent is None or not agent.get("schedule"):
+            self._say("aucune planification pour cet agent")
+            return
+        self.store.clear_schedule(self.selected_ws, self.selected_agent)
+        self.next_run.pop((self.selected_ws, self.selected_agent), None)
+        self._say("planification supprimée")
 
     def _add_workspace(self, initial=False):
         title = "Nouvel espace de travail"
@@ -710,6 +866,7 @@ class App:
             return
         old_sessions = {k: v for k, v in self.sessions.items()
                         if k[0] == self.selected_ws}
+        prev = self.selected_ws
         try:
             self.store.rename_workspace(self.selected_ws, new)
         except ValueError as e:
@@ -718,6 +875,9 @@ class App:
         for (w, a), sess in old_sessions.items():
             del self.sessions[(w, a)]
             self.sessions[(new, a)] = sess
+        for (w, a) in list(self.next_run):
+            if w == prev:
+                self.next_run[(new, a)] = self.next_run.pop((w, a))
         self.selected_ws = new
         self._sync_ws_cursor()
 
@@ -734,6 +894,8 @@ class App:
             if w == self.selected_ws:
                 sess.kill()
                 del self.sessions[(w, a)]
+        self.next_run = {k: v for k, v in self.next_run.items()
+                         if k[0] != self.selected_ws}
         try:
             self.store.remove_workspace(self.selected_ws)
         except ValueError as e:
@@ -798,6 +960,9 @@ class App:
         if old != res["name"] and key in self.sessions:
             self.sessions[(self.selected_ws, res["name"])] = \
                 self.sessions.pop(key)
+        if old != res["name"] and key in self.next_run:
+            self.next_run[(self.selected_ws, res["name"])] = \
+                self.next_run.pop(key)
         self.selected_agent = res["name"]
         self.agent_cursor = [a["name"] for a in self._agents()].index(res["name"])
         sess = self._current_session()
@@ -818,6 +983,7 @@ class App:
         if key in self.sessions:
             self.sessions[key].kill()
             del self.sessions[key]
+        self.next_run.pop(key, None)
         try:
             self.store.remove_agent(self.selected_ws, self.selected_agent)
         except ValueError as e:
@@ -1062,6 +1228,8 @@ class App:
                          self._agent_badge, plus_action="add_agent",
                          bottom_buttons=[("Démarrer", "start"),
                                          ("Arrêter", "stop")])
+        if lay.get("sched"):
+            self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
         self._draw_separator(lay)
         self._draw_status(lay)
@@ -1132,6 +1300,45 @@ class App:
                 self._panel_buttons.append(
                     (by, bx, bx + len(label) + 2, action))
                 bx += len(text)
+
+    def _draw_schedule(self, rect):
+        """Section planification : intervalle et prochain lancement."""
+        s = self.stdscr
+        y, x, w, h = rect
+        title = "Planification"
+        self._safe_addstr(s, y, x, " %s " % title, self._ui_attr())
+        self._safe_addstr(s, y, x + len(title) + 2,
+                          "─" * (w - len(title) - 2))
+        agent = self._scheduled_agent() if self.selected_agent else None
+        if agent is None:
+            self._safe_addstr(s, y + 1, x, " (aucun agent sélectionné)",
+                              curses.A_DIM)
+        else:
+            sched = agent.get("schedule")
+            if sched:
+                nxt = self.next_run.get((self.selected_ws, agent["name"]))
+                heure = (time.strftime("%H:%M", time.localtime(nxt))
+                         if nxt else "?")
+                self._safe_addstr(s, y + 1, x,
+                                  (" toutes les %s"
+                                   % _fmt_hm(sched["every"]))[:w])
+                self._safe_addstr(s, y + 2, x,
+                                  (" prochain : %s" % heure)[:w])
+            else:
+                self._safe_addstr(s, y + 1, x, " (aucune)", curses.A_DIM)
+        by = y + h - 1
+        self._safe_addstr(s, by, x, " " * w)
+        bx = x + 1
+        for label, action in (("Ajouter", "sched_add"),
+                              ("Régler", "sched_edit"),
+                              ("Supprimer", "sched_del")):
+            text = "[%s] " % label
+            if bx + len(text) > x + w:
+                break
+            self._safe_addstr(s, by, bx, text, self._ui_attr())
+            self._panel_buttons.append(
+                (by, bx, bx + len(label) + 2, action))
+            bx += len(text)
 
     def _draw_terminal(self, rect):
         s = self.stdscr

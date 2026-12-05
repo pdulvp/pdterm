@@ -62,6 +62,7 @@ class Store:
                             "command": a["command"],
                             "cwd": a.get("cwd") or None,
                             "env": a.get("env") or None,
+                            "schedule": self._load_schedule(a.get("schedule")),
                         })
                 self.workspaces.append(
                     {"name": name, "path": path, "agents": agents}
@@ -76,6 +77,50 @@ class Store:
             json.dump({"workspaces": self.workspaces}, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp, self.path)
+
+    @staticmethod
+    def _load_schedule(data):
+        """Planification d'un agent : {first, every} en minutes, ou None."""
+        if not isinstance(data, dict):
+            return None
+        first, every = data.get("first"), data.get("every")
+        if not isinstance(first, int) or not isinstance(every, int):
+            return None
+        if first < 0 or every < 1:
+            return None
+        return {"first": first, "every": every}
+
+    def set_schedule(self, ws_name, agent_name, first_min, every_min):
+        """Planifie un agent : premier démarrage et intervalle, en minutes.
+
+        Le premier démarrage est un délai depuis l'enregistrement ; la
+        planification ne vaut que pdterm est lancé.
+        """
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        if every_min < 1:
+            raise ValueError("l'intervalle doit valoir au moins une minute")
+        if first_min < 0:
+            raise ValueError("le délai du premier démarrage est négatif")
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                a["schedule"] = {"first": first_min, "every": every_min}
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % agent_name)
+
+    def clear_schedule(self, ws_name, agent_name):
+        """Retire la planification d'un agent, s'il en a une."""
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                a["schedule"] = None
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % agent_name)
 
     # -- accès ----------------------------------------------------------------
 
@@ -187,6 +232,7 @@ class Store:
             "command": command,
             "cwd": cwd or None,
             "env": env or None,
+            "schedule": None,
         })
         self._save()
 

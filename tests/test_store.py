@@ -159,6 +159,33 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.move_agent_to("dev", "inconnu", "prod", 0)
 
+    def test_schedule_crud_and_persistence(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        s.add_agent("dev", "vibe", "vibe")
+        self.assertIsNone(s.get("dev")["agents"][0]["schedule"])
+        s.set_schedule("dev", "vibe", 10, 120)
+        self.assertEqual(s.get("dev")["agents"][0]["schedule"],
+                         {"first": 10, "every": 120})
+        s2 = self.store()  # rechargement depuis le disque
+        self.assertEqual(s2.get("dev")["agents"][0]["schedule"],
+                         {"first": 10, "every": 120})
+        s.clear_schedule("dev", "vibe")
+        self.assertIsNone(s.get("dev")["agents"][0]["schedule"])
+        with self.assertRaises(ValueError):
+            s.set_schedule("dev", "vibe", 0, 0)
+        with self.assertRaises(ValueError):
+            s.set_schedule("dev", "inconnu", 0, 60)
+
+    def test_schedule_absent_dans_ancienne_config(self):
+        """Une config écrite avant les planifications se charge sans eux."""
+        with open(self.path, "w") as f:
+            f.write('{"workspaces": [{"name": "dev", "path": "%s", '
+                    '"agents": [{"name": "vibe", "command": "vibe"}]}]}'
+                    % self.dir)
+        s = self.store()
+        self.assertIsNone(s.get("dev")["agents"][0]["schedule"])
+
 
 if __name__ == "__main__":
     unittest.main()

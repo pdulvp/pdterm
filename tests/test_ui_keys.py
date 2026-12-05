@@ -9,7 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pdterm.store import Store  # noqa: E402
-from pdterm.ui import ESCAPE_KEYS, App  # noqa: E402
+from pdterm.ui import ESCAPE_KEYS, App, _fmt_hm, _parse_hm  # noqa: E402
 
 
 class TestEscapeKeys(unittest.TestCase):
@@ -147,6 +147,62 @@ class TestDeplacementPageUpDown(unittest.TestCase):
         self.assertEqual(self.app.selected_ws, "a")
         self.assertEqual([a["name"] for a in self.store.get("a")["agents"]],
                          ["a1", "a2", "a3", "b1"])
+
+
+class TestDurees(unittest.TestCase):
+    def test_parse_hm(self):
+        self.assertEqual(_parse_hm("1:30"), (90, None))
+        self.assertEqual(_parse_hm("1h30"), (90, None))
+        self.assertEqual(_parse_hm("1 30"), (90, None))
+        self.assertEqual(_parse_hm("90"), (90, None))
+        self.assertEqual(_parse_hm("0:10"), (10, None))
+        self.assertIsNone(_parse_hm("abc")[0])
+        self.assertIsNone(_parse_hm("1:2:3")[0])
+        self.assertIsNone(_parse_hm("")[0])
+
+    def test_fmt_hm(self):
+        self.assertEqual(_fmt_hm(150), "2h30")
+        self.assertEqual(_fmt_hm(45), "45 min")
+        self.assertEqual(_fmt_hm(60), "1h00")
+
+
+class TestPlanification(unittest.TestCase):
+    """Le planificateur déclenche les agents à leur échéance."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("a", self.dir)
+        self.store.add_agent("a", "a1", "a1")
+        self.app = App(None, self.store)
+        self.app._select_ws("a")
+        self.app.selected_agent = "a1"
+        self.lancees = []
+        self.app._spawn_session = (
+            lambda ws, agent: self.lancees.append((ws["name"], agent["name"]))
+            or True)
+
+    def test_echeance_declenche_le_demarrage(self):
+        self.store.set_schedule("a", "a1", 0, 120)
+        self.app.next_run[("a", "a1")] = 0  # échéance dépassée
+        self.app._check_schedules()
+        self.assertEqual(self.lancees, [("a", "a1")])
+        self.assertGreater(self.app.next_run[("a", "a1")], 0)
+
+    def test_premiere_echeance_maintenant_plus_intervalle(self):
+        """Au démarrage, pas de rattrapage : maintenant + intervalle."""
+        import time as time_mod
+        self.store.set_schedule("a", "a1", 10, 120)
+        self.app._check_schedules()
+        attendu = time_mod.time() + 120 * 60
+        self.assertAlmostEqual(self.app.next_run[("a", "a1")], attendu,
+                               delta=5)
+        self.assertEqual(self.lancees, [])
+
+    def test_agent_sans_planification_ignore(self):
+        self.app._check_schedules()
+        self.assertEqual(self.lancees, [])
+        self.assertEqual(self.app.next_run, {})
 
 
 if __name__ == "__main__":
