@@ -118,6 +118,36 @@ class TestDeplacementPageUpDown(unittest.TestCase):
                          ["a1", "a2", "a3"])
         self.assertEqual(self.app.agent_cursor, 0)
 
+    def test_deplacement_refuse_si_agent_en_cours(self):
+        """Un agent avec une session active ne change pas de workspace."""
+        class SessionActive:
+            def is_running(self):
+                return True
+
+        self.store.add_agent("b", "b1", "b1")
+        self.app._select_ws("b")
+        self.app.agent_cursor = 0
+        self.app.sessions[("b", "b1")] = SessionActive()
+        self.app._key_agents(curses.KEY_PPAGE)
+        self.assertEqual(self.app.selected_ws, "b")
+        self.assertEqual([a["name"] for a in self.store.get("b")["agents"]],
+                         ["b1"])
+        self.assertIn("en cours d'exécution", self.app.message)
+
+    def test_deplacement_accepte_si_session_arretee(self):
+        class SessionArrêtée:
+            def is_running(self):
+                return False
+
+        self.store.add_agent("b", "b1", "b1")
+        self.app._select_ws("b")
+        self.app.agent_cursor = 0
+        self.app.sessions[("b", "b1")] = SessionArrêtée()
+        self.app._key_agents(curses.KEY_PPAGE)
+        self.assertEqual(self.app.selected_ws, "a")
+        self.assertEqual([a["name"] for a in self.store.get("a")["agents"]],
+                         ["a1", "a2", "a3", "b1"])
+
 
 if __name__ == "__main__":
     unittest.main()

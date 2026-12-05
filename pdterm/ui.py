@@ -356,12 +356,20 @@ class App:
 
         PageUp sur le premier agent l'envoie à la fin du workspace
         précédent ; PageDown sur le dernier agent l'envoie au début du
-        workspace suivant. Sans workspace adjacent, rien ne se passe.
+        workspace suivant. Sans workspace adjacent, ou si l'agent a une
+        session en cours (les sessions sont indexées par (workspace,
+        agent), le déplacement le laisserait orphelin), rien ne se
+        passe.
         """
         names = self.store.names()
         i = names.index(self.selected_ws)
         j = i - 1 if up else i + 1
         if not 0 <= j < len(names):
+            return
+        s = self.sessions.get((self.selected_ws, agent_name))
+        if s is not None and s.is_running():
+            self._say("agent en cours d'exécution — "
+                      "arrêtez-le avant de changer d'espace")
             return
         target = names[j]
         index = len(self.store.get(target)["agents"]) if up else 0
