@@ -1,0 +1,161 @@
+"""Persistance des workspaces et des agents dans un fichier JSON.
+
+Un workspace est un nom et un dossier ; il porte une liste d'agents,
+chaque agent étant un nom et une ligne de commande. Les agents sont
+persistés mais ne sont jamais démarrés automatiquement : leur démarrage
+est une action explicite de l'utilisateur.
+
+L'emplacement par défaut est ~/.config/pdterm/config.json, surchargeable
+par la variable d'environnement PDTERM_CONFIG.
+"""
+
+import json
+import os
+
+
+def default_config_path():
+    """Chemin du fichier de configuration, surchargeable par PDTERM_CONFIG."""
+    p = os.environ.get("PDTERM_CONFIG")
+    if p:
+        return p
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "pdterm", "config.json")
+
+
+class Store:
+    """Liste des workspaces et de leurs agents, persistée en JSON."""
+
+    def __init__(self, path=None):
+        self.path = path or default_config_path()
+        self.workspaces = []
+        self._load()
+
+    # -- chargement et sauvegarde -------------------------------------------
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            # Un fichier corrompu ne doit pas empêcher de démarrer ; on le
+            # met de côté pour qu'il reste inspectable.
+            try:
+                os.replace(self.path, self.path + ".corrupt")
+            except OSError:
+                pass
+            return
+        if isinstance(data, dict):
+            for ws in data.get("workspaces", []):
+                if not isinstance(ws, dict):
+                    continue
+                name = ws.get("name")
+                path = ws.get("path")
+                if not name or not path:
+                    continue
+                agents = []
+                for a in ws.get("agents", []):
+                    if isinstance(a, dict) and a.get("name") and a.get("command"):
+                        agents.append({"name": a["name"], "command": a["command"]})
+                self.workspaces.append(
+                    {"name": name, "path": path, "agents": agents}
+                )
+
+    def _save(self):
+        directory = os.path.dirname(self.path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"workspaces": self.workspaces}, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, self.path)
+
+    # -- accès ----------------------------------------------------------------
+
+    def get(self, name):
+        """Renvoie le workspace nommé, ou None."""
+        for ws in self.workspaces:
+            if ws["name"] == name:
+                return ws
+        return None
+
+    def names(self):
+        return [ws["name"] for ws in self.workspaces]
+
+    # -- workspaces -----------------------------------------------------------
+
+    def add_workspace(self, name, path):
+        if not name:
+            raise ValueError("le nom du workspace est vide")
+        if not path:
+            raise ValueError("le chemin du workspace est vide")
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            raise ValueError("dossier introuvable : %s" % path)
+        if self.get(name):
+            raise ValueError("un workspace nommé « %s » existe déjà" % name)
+        self.workspaces.append({"name": name, "path": path, "agents": []})
+        self._save()
+
+    def remove_workspace(self, name):
+        ws = self.get(name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % name)
+        self.workspaces.remove(ws)
+        self._save()
+
+    def rename_workspace(self, old, new):
+        if not new:
+            raise ValueError("le nouveau nom est vide")
+        if self.get(new):
+            raise ValueError("un workspace nommé « %s » existe déjà" % new)
+        ws = self.get(old)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % old)
+        ws["name"] = new
+        self._save()
+
+    # -- agents ---------------------------------------------------------------
+
+    def add_agent(self, ws_name, agent_name, command):
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        if not agent_name:
+            raise ValueError("le nom de l'agent est vide")
+        if not command:
+            raise ValueError("la commande de l'agent est vide")
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                raise ValueError("un agent nommé « %s » existe déjà" % agent_name)
+        ws["agents"].append({"name": agent_name, "command": command})
+        self._save()
+
+    def remove_agent(self, ws_name, agent_name):
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for a in ws["agents"]:
+            if a["name"] == agent_name:
+                ws["agents"].remove(a)
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % agent_name)
+
+    def rename_agent(self, ws_name, old, new):
+        if not new:
+            raise ValueError("le nouveau nom est vide")
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for a in ws["agents"]:
+            if a["name"] == new:
+                raise ValueError("un agent nommé « %s » existe déjà" % new)
+        for a in ws["agents"]:
+            if a["name"] == old:
+                a["name"] = new
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % old)

@@ -1,0 +1,994 @@
+"""Interface plein écran de pdterm, en curses.
+
+Disposition : la colonne de gauche porte les workspaces en haut et les
+agents en bas ; tout le reste de l'écran rend le terminal de l'agent
+affiché ; une barre d'état occupe la dernière ligne avec les actions et
+un bouton « Quitter » cliquable.
+
+Ctrl+C et Ctrl+Z ne quittent jamais l'application (mode raw) : ils sont
+transmis au PTY uniquement quand le terminal a le focus. La souris gère
+la molette (historique ou application), la sélection et le collage.
+"""
+
+import curses
+
+from . import vt
+from .session import Session
+
+LEFT_WIDTH = 24
+SCROLL_STEP = 3
+
+# Les 16 couleurs de base, valeurs xterm, pour les terminaux 8 couleurs.
+BASE_16 = [
+    (0, 0, 0), (205, 0, 0), (0, 205, 0), (205, 205, 0),
+    (0, 0, 238), (205, 0, 205), (0, 205, 205), (229, 229, 229),
+    (127, 127, 127), (255, 0, 0), (0, 255, 0), (255, 255, 0),
+    (92, 92, 255), (255, 0, 255), (0, 255, 255), (255, 255, 255),
+]
+
+
+def _index_to_rgb(idx):
+    """Couleur xterm 256 → (r, g, b)."""
+    if idx is None:
+        return None
+    if idx < 16:
+        return BASE_16[idx]
+    if idx < 232:
+        idx -= 16
+        conv = lambda v: 0 if v == 0 else 55 + 40 * v
+        return (conv(idx // 36), conv((idx // 6) % 6), conv(idx % 6))
+    if idx < 256:
+        v = 8 + (idx - 232) * 10
+        return (v, v, v)
+    return None
+
+
+def _to_palette(idx, n):
+    """Ramène un indice 256 couleurs à la palette disponible (8 ou 16)."""
+    if idx is None:
+        return -1
+    if n >= 256 or idx < n:
+        return idx
+    rgb = _index_to_rgb(idx)
+    base = BASE_16[:n]
+    best = min(range(len(base)),
+               key=lambda i: sum((rgb[k] - base[i][k]) ** 2 for k in range(3)))
+    return best
+
+
+class App:
+    """Boucle principale : dessin, clavier, souris."""
+
+    def __init__(self, stdscr, store):
+        self.stdscr = stdscr
+        self.store = store
+        self.sessions = {}          # (workspace, agent) -> Session
+        self.focus = "workspaces"   # workspaces | agents | terminal
+        self.selected_ws = None
+        self.selected_agent = None
+        self.ws_cursor = 0
+        self.agent_cursor = 0
+        self.scroll_offset = 0
+        self.clipboard = ""
+        self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
+        self.message = ""
+        self.running = True
+        self.pair_cache = {}
+        self.next_pair = 1
+        self._view_start = 0
+        self._view_total = 0
+        self._buttons = []          # (x0, x1, action) de la barre d'état
+        self._panel_buttons = []    # (y, x0, x1, action) des panneaux
+        self._panel_consumed = False
+
+    # -- cycle de vie ------------------------------------------------------------
+
+    def run(self):
+        s = self.stdscr
+        curses.raw(True)
+        s.keypad(True)
+        curses.noecho()
+        curses.curs_set(0)
+        if curses.has_colors():
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                pass
+        try:
+            curses.mousemask(curses.ALL_MOUSE_EVENTS
+                             | curses.REPORT_MOUSE_POSITION)
+        except curses.error:
+            pass
+        self.colors_n = curses.COLORS if curses.has_colors() else 8
+
+        if not self.store.names():
+            self._add_workspace(initial=True)
+
+        s.timeout(80)
+        while self.running:
+            self._draw()
+            try:
+                ch = s.get_wch()
+            except curses.error:
+                continue
+            self._handle_key(ch)
+
+    # -- utilitaires ----------------------------------------------------------------
+
+    def _layout(self):
+        rows, cols = self.stdscr.getmaxyx()
+        left = min(LEFT_WIDTH, max(16, cols // 4))
+        h_top = max(3, (rows - 1) // 2)
+        return {
+            "rows": rows, "cols": cols,
+            "ws": (0, 0, left, h_top),
+            "ag": (h_top, 0, left, rows - 1 - h_top),
+            "term": (0, left, cols - left, rows - 1),
+            "status": (rows - 1, 0, cols, 1),
+        }
+
+    def _current_session(self):
+        if self.selected_ws is None or self.selected_agent is None:
+            return None
+        return self.sessions.get((self.selected_ws, self.selected_agent))
+
+    def _term_size(self):
+        lay = self._layout()
+        _, _, w, h = lay["term"]
+        return max(10, w), max(3, h)
+
+    def _say(self, msg):
+        self.message = msg
+
+    def _ws(self):
+        return self.store.get(self.selected_ws) if self.selected_ws else None
+
+    def _agents(self):
+        ws = self._ws()
+        return ws["agents"] if ws else []
+
+    def _select_ws(self, name):
+        """Sélectionne un workspace et aligne le curseur de la liste.
+
+        L'agent affiché est conservé s'il appartient au workspace ; sinon
+        la sélection d'agent est remise à zéro, car il appartient à un
+        autre workspace.
+        """
+        self.selected_ws = name
+        names = self.store.names()
+        if name in names:
+            self.ws_cursor = names.index(name)
+        if self.selected_agent is not None and \
+                not any(a["name"] == self.selected_agent
+                        for a in self._agents()):
+            self.selected_agent = None
+            self.agent_cursor = 0
+
+    def _sync_ws_cursor(self):
+        """Le workspace de l'agent sélectionné reste l'espace sélectionné."""
+        names = self.store.names()
+        if self.selected_ws in names:
+            self.ws_cursor = names.index(self.selected_ws)
+
+    # -- clavier ----------------------------------------------------------------------
+
+    def _handle_key(self, ch):
+        if isinstance(ch, int):
+            if ch == curses.KEY_MOUSE:
+                self._handle_mouse()
+                return
+            if ch == curses.KEY_RESIZE:
+                self._on_resize()
+                return
+        # Le terminal a le focus : tout part vers le PTY, Ctrl+C et
+        # Ctrl+Z compris — c'est le seul endroit où ils sont actifs.
+        # Maj+Tab est la seule touche gardée par l'application : elle
+        # rend le focus à la liste des agents.
+        if self.focus == "terminal":
+            if isinstance(ch, int) and ch == curses.KEY_BTAB:
+                self.focus = "agents"
+                return
+            self._terminal_key(ch)
+            return
+        # Hors terminal, Ctrl+C et Ctrl+Z sont volontairement ignorés.
+        if isinstance(ch, str) and ch in "\x03\x1a":
+            return
+        if ch == "\t":
+            self.focus = {"workspaces": "agents", "agents": "terminal",
+                          "terminal": "workspaces"}[self.focus]
+            return
+        if ch in ("Q", "q"):
+            self._quit()
+            return
+        if self.focus == "workspaces":
+            self._key_workspaces(ch)
+        elif self.focus == "agents":
+            self._key_agents(ch)
+
+    def _key_workspaces(self, ch):
+        names = self.store.names()
+        if isinstance(ch, int) and ch == curses.KEY_UP:
+            self.ws_cursor = max(0, self.ws_cursor - 1)
+            if names:
+                self._select_ws(names[self.ws_cursor])
+        elif isinstance(ch, int) and ch == curses.KEY_DOWN:
+            self.ws_cursor = min(max(0, len(names) - 1), self.ws_cursor + 1)
+            if names:
+                self._select_ws(names[self.ws_cursor])
+        elif ch in ("\r", "\n") or (isinstance(ch, int)
+                                    and ch == curses.KEY_ENTER):
+            if names:
+                self._select_ws(names[self.ws_cursor])
+                self.focus = "agents"
+        elif ch == "a":
+            self._add_workspace()
+        elif ch == "r":
+            self._rename_workspace()
+        elif ch == "d":
+            self._delete_workspace()
+
+    def _key_agents(self, ch):
+        agents = self._agents()
+        names = self.store.names()
+        if self.selected_ws is None and names:
+            self._select_ws(names[self.ws_cursor])
+            agents = self._agents()
+        if isinstance(ch, int) and ch == curses.KEY_UP:
+            self.agent_cursor = max(0, self.agent_cursor - 1)
+        elif isinstance(ch, int) and ch == curses.KEY_DOWN:
+            self.agent_cursor = min(max(0, len(agents) - 1), self.agent_cursor + 1)
+        elif ch in ("\r", "\n") or (isinstance(ch, int)
+                                    and ch == curses.KEY_ENTER):
+            if agents:
+                self.selected_agent = agents[self.agent_cursor]["name"]
+                self._sync_ws_cursor()
+                self.focus = "terminal"
+                self._fit_displayed()
+        elif ch == "n":
+            self._add_agent()
+        elif ch == "r":
+            self._rename_agent()
+        elif ch == "d":
+            self._delete_agent()
+        elif ch == "s":
+            self._toggle_agent()
+        elif ch == "x":
+            self._stop_agent()
+
+    def _terminal_key(self, ch):
+        s = self._current_session()
+        if s is None or not s.is_running():
+            return
+        self.scroll_offset = 0
+        self.selection = None
+        if isinstance(ch, str):
+            if ch in "\r\n":
+                s.write(b"\r")
+            elif ch == "\x7f":
+                s.write(b"\x7f")
+            elif ch == "\x1b":
+                s.write(b"\x1b")
+            elif ord(ch) < 32:
+                s.write(ch.encode())       # Ctrl+lettre, dont \x03 et \x1a
+            else:
+                s.write(ch.encode("utf-8"))
+            return
+        # Touches spéciales (get_wch renvoie un entier).
+        with s.view() as emu:
+            table = {
+                curses.KEY_UP: emu.cursor_key("\x1b[A", "\x1bOA"),
+                curses.KEY_DOWN: emu.cursor_key("\x1b[B", "\x1bOB"),
+                curses.KEY_RIGHT: emu.cursor_key("\x1b[C", "\x1bOC"),
+                curses.KEY_LEFT: emu.cursor_key("\x1b[D", "\x1bOD"),
+                curses.KEY_HOME: b"\x1b[H",
+                curses.KEY_END: b"\x1b[F",
+                curses.KEY_PPAGE: b"\x1b[5~",
+                curses.KEY_NPAGE: b"\x1b[6~",
+                curses.KEY_IC: b"\x1b[2~",
+                curses.KEY_DC: b"\x1b[3~",
+                curses.KEY_ENTER: b"\r",
+            }
+        if ch in (curses.KEY_BACKSPACE, 127, 8):
+            s.write(b"\x7f")
+        elif ch in table:
+            s.write(table[ch])
+
+    # -- souris -----------------------------------------------------------------------
+
+    def _handle_mouse(self):
+        try:
+            _, mx, my, _, bstate = curses.getmouse()
+        except curses.error:
+            return
+        lay = self._layout()
+        sy, sx, sw, sh = lay["status"]
+        if my == sy:
+            self._click_status(mx)
+            return
+        wy, wx, ww, wh = lay["ws"]
+        if wx <= mx < wx + ww and wy <= my < wy + wh:
+            self._click_panel_button(my, mx)
+            if self._panel_consumed:
+                return
+            self._click_list(lay["ws"], self.store.names(), mx, my,
+                             "ws"); return
+        ay, ax, aw, ah = lay["ag"]
+        if ax <= mx < ax + aw and ay <= my < ay + ah:
+            self._click_panel_button(my, mx)
+            if self._panel_consumed:
+                return
+            self._click_list(lay["ag"], [a["name"] for a in self._agents()],
+                             mx, my, "ag"); return
+        self._click_terminal(mx, my, bstate)
+
+    def _click_panel_button(self, my, mx):
+        """Action d'un bouton de panneau touché, sinon rien.
+
+        Positionne _panel_consumed : vrai si un bouton a été actionné, au
+        quel cas le clic ne doit pas être traité comme une sélection.
+        """
+        self._panel_consumed = False
+        for by, x0, x1, action in self._panel_buttons:
+            if my == by and x0 <= mx < x1:
+                self._panel_consumed = True
+                if action == "add_ws":
+                    self._add_workspace()
+                elif action == "add_agent":
+                    self._add_agent()
+                elif action == "start":
+                    self._start_agent()
+                elif action == "stop":
+                    self._stop_agent()
+                return
+
+    def _click_list(self, rect, names, mx, my, which):
+        y, x, w, h = rect
+        idx = my - y - 1
+        if 0 <= idx < len(names):
+            if which == "ws":
+                self._select_ws(names[idx])
+                self.focus = "workspaces"
+            else:
+                self.agent_cursor = idx
+                self.selected_agent = names[idx]
+                self._sync_ws_cursor()
+                self.focus = "agents"
+        else:
+            self.focus = "workspaces" if which == "ws" else "agents"
+
+    def _click_status(self, mx):
+        for x0, x1, action in self._buttons:
+            if x0 <= mx < x1:
+                if action == "quit":
+                    self._quit()
+                elif action == "ws":
+                    self._add_workspace()
+                elif action == "rename":
+                    if self.focus == "agents":
+                        self._rename_agent()
+                    else:
+                        self._rename_workspace()
+                elif action == "delete":
+                    if self.focus == "agents":
+                        self._delete_agent()
+                    else:
+                        self._delete_workspace()
+                elif action == "agent":
+                    self._add_agent()
+                elif action == "start":
+                    self._toggle_agent()
+                return
+
+    def _click_terminal(self, mx, my, bstate):
+        lay = self._layout()
+        ty, tx, tw, th = lay["term"]
+        if not (tx <= mx < tx + tw and ty <= my < ty + th):
+            return
+        s = self._current_session()
+        col = mx - tx
+        row = my - ty
+        if s is None:
+            return
+        with s.view() as emu:
+            mouse_on = emu.mouse_enabled()
+            in_alt = emu.alt is not None
+        if mouse_on:
+            self._forward_mouse(s, bstate, col, row)
+            self.focus = "terminal"
+            return
+        # Molette : flèches en écran alternatif, historique sinon.
+        if bstate & curses.BUTTON4_PRESSED:
+            self.focus = "terminal"
+            if in_alt:
+                s.write(b"\x1b[A")
+            else:
+                self._scroll(+SCROLL_STEP)
+            return
+        if bstate & curses.BUTTON5_PRESSED:
+            self.focus = "terminal"
+            if in_alt:
+                s.write(b"\x1b[B")
+            else:
+                self._scroll(-SCROLL_STEP)
+            return
+        self.focus = "terminal"
+        yfb = self._view_total - 1 - (self._view_start + row)
+        if bstate & curses.BUTTON1_PRESSED:
+            self.selection = ((col, yfb), (col, yfb))
+        elif bstate & curses.REPORT_MOUSE_POSITION and self.selection:
+            self.selection = (self.selection[0], (col, yfb))
+        elif bstate & curses.BUTTON1_RELEASED and self.selection:
+            self.selection = (self.selection[0], (col, yfb))
+            self.clipboard = self._selection_text()
+            self._say("sélection copiée (%d caractères) — clic milieu "
+                      "pour coller" % len(self.clipboard))
+        elif bstate & curses.BUTTON2_CLICKED:
+            if self.clipboard and s.is_running():
+                with s.view() as emu:
+                    s.write(emu.paste(self.clipboard))
+
+    def _forward_mouse(self, s, bstate, col, row):
+        with s.view() as emu:
+            if bstate & curses.BUTTON1_PRESSED:
+                data = emu.encode_mouse(0, col, row)
+            elif bstate & curses.BUTTON2_PRESSED:
+                data = emu.encode_mouse(1, col, row)
+            elif bstate & curses.BUTTON3_PRESSED:
+                data = emu.encode_mouse(2, col, row)
+            elif bstate & curses.BUTTON1_RELEASED:
+                data = emu.encode_mouse(0, col, row, release=True)
+            elif bstate & curses.BUTTON2_RELEASED:
+                data = emu.encode_mouse(1, col, row, release=True)
+            elif bstate & curses.BUTTON3_RELEASED:
+                data = emu.encode_mouse(2, col, row, release=True)
+            elif bstate & curses.BUTTON4_PRESSED:
+                data = emu.encode_mouse(64, col, row)
+            elif bstate & curses.BUTTON5_PRESSED:
+                data = emu.encode_mouse(65, col, row)
+            elif bstate & curses.REPORT_MOUSE_POSITION:
+                data = emu.encode_mouse(3, col, row, motion=True)
+            else:
+                return
+        s.write(data)
+
+    def _scroll(self, delta):
+        s = self._current_session()
+        if s is None:
+            return
+        with s.view() as emu:
+            limit = len(emu.scrollback)
+        self.scroll_offset = max(0, min(limit, self.scroll_offset + delta))
+        if self.scroll_offset == 0:
+            self.selection = None
+
+    def _selection_text(self):
+        s = self._current_session()
+        if s is None or self.selection is None:
+            return ""
+        (c0, y0), (c1, y1) = self.selection
+        if (y0, c0) > (y1, c1):
+            (c0, y0), (c1, y1) = (c1, y1), (c0, y0)
+        with s.view() as emu:
+            lines = emu.visible_lines(self.scroll_offset)
+            total = len(lines)
+            i0 = max(0, total - 1 - y0)
+            i1 = max(0, total - 1 - y1)
+            out = []
+            for i in range(i0, i1 + 1):
+                if i >= total:
+                    break
+                row = lines[i]
+                ca, cb = sorted((c0, c1))
+                text = "".join(cell[0] for cell in row[ca:cb + 1]
+                               if not cell[4])
+                out.append(text)
+        return "\n".join(out)
+
+    # -- actions -----------------------------------------------------------------------
+
+    def _on_resize(self):
+        curses.curs_set(0)
+        self._fit_displayed()
+
+    def _fit_displayed(self):
+        s = self._current_session()
+        if s is None or not s.is_running():
+            return
+        w, h = self._term_size()
+        with s.view() as emu:
+            same = (emu.cols, emu.rows) == (w, h)
+        if not same:
+            s.resize(w, h)
+
+    def _start_agent(self, agent=None):
+        ws = self._ws()
+        if ws is None:
+            self._say("créez d'abord un espace de travail")
+            return
+        if agent is None:
+            agents = self._agents()
+            if not agents:
+                self._say("aucun agent dans cet espace")
+                return
+            agent = agents[self.agent_cursor]
+        key = (ws["name"], agent["name"])
+        old = self.sessions.get(key)
+        if old is not None:
+            if old.is_running():
+                return
+            old.kill()
+            del self.sessions[key]
+        w, h = self._term_size()
+        try:
+            self.sessions[key] = Session(ws["name"], ws["path"],
+                                         agent["name"], agent["command"],
+                                         cols=w, rows=h)
+        except OSError as e:
+            self._say("démarrage impossible : %s" % e)
+            return
+        self.selected_ws = ws["name"]
+        self.selected_agent = agent["name"]
+        self._sync_ws_cursor()
+        self.scroll_offset = 0
+        self._say("agent « %s » démarré" % agent["name"])
+
+    def _stop_agent(self):
+        s = self._current_session()
+        if s is None:
+            return
+        s.kill()
+        self._say("agent « %s » arrêté" % self.selected_agent)
+
+    def _toggle_agent(self):
+        s = self._current_session()
+        if s is not None and s.is_running():
+            self._stop_agent()
+        else:
+            self._start_agent()
+
+    def _add_workspace(self, initial=False):
+        title = "Nouvel espace de travail"
+        if initial and not self.store.names():
+            title += " (obligatoire pour commencer)"
+        path = self._prompt(title + " — dossier",
+                            hint="chemin du dossier, ex. /mnt/Data/Works/projet")
+        if path is None:
+            return
+        name = self._prompt(title + " — nom", hint="nom court unique")
+        if name is None:
+            return
+        try:
+            self.store.add_workspace(name, path)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.ws_cursor = self.store.names().index(name)
+        self.selected_ws = name
+        self._sync_ws_cursor()
+        self.focus = "agents"
+
+    def _rename_workspace(self):
+        if self.selected_ws is None:
+            self._say("sélectionnez un espace de travail")
+            return
+        new = self._prompt("Renommer l'espace « %s »" % self.selected_ws,
+                           initial=self.selected_ws)
+        if new is None or new == self.selected_ws:
+            return
+        old_sessions = {k: v for k, v in self.sessions.items()
+                        if k[0] == self.selected_ws}
+        try:
+            self.store.rename_workspace(self.selected_ws, new)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        for (w, a), sess in old_sessions.items():
+            del self.sessions[(w, a)]
+            self.sessions[(new, a)] = sess
+        self.selected_ws = new
+        self._sync_ws_cursor()
+
+    def _delete_workspace(self):
+        if self.selected_ws is None:
+            self._say("sélectionnez un espace de travail")
+            return
+        ws = self._ws()
+        n = len(ws["agents"]) if ws else 0
+        if not self._confirm("Supprimer l'espace « %s » et ses %d agents ?"
+                             % (self.selected_ws, n)):
+            return
+        for (w, a), sess in list(self.sessions.items()):
+            if w == self.selected_ws:
+                sess.kill()
+                del self.sessions[(w, a)]
+        try:
+            self.store.remove_workspace(self.selected_ws)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.selected_ws = None
+        self.selected_agent = None
+        self.ws_cursor = 0
+        self.focus = "workspaces"
+
+    def _add_agent(self):
+        if self.selected_ws is None:
+            names = self.store.names()
+            if not names:
+                self._say("créez d'abord un espace de travail")
+                return
+            self.selected_ws = names[self.ws_cursor]
+        command = self._prompt(
+            "Nouvel agent — commande",
+            hint="exemples : opencode, vibe, claude, bash — ou toute "
+                 "ligne de commande")
+        if command is None:
+            return
+        default_name = command.split()[0] if command.split() else "agent"
+        name = self._prompt("Nouvel agent — nom", initial=default_name)
+        if name is None:
+            return
+        try:
+            self.store.add_agent(self.selected_ws, name, command)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.agent_cursor = len(self._agents()) - 1
+        self.selected_agent = name
+        self._sync_ws_cursor()
+        self.focus = "agents"
+
+    def _rename_agent(self):
+        if self.selected_agent is None:
+            self._say("sélectionnez un agent")
+            return
+        new = self._prompt("Renommer l'agent « %s »" % self.selected_agent,
+                           initial=self.selected_agent)
+        if new is None or new == self.selected_agent:
+            return
+        try:
+            self.store.rename_agent(self.selected_ws, self.selected_agent, new)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        old = (self.selected_ws, self.selected_agent)
+        if old in self.sessions:
+            self.sessions[(self.selected_ws, new)] = self.sessions.pop(old)
+        self.selected_agent = new
+
+    def _delete_agent(self):
+        if self.selected_agent is None:
+            self._say("sélectionnez un agent")
+            return
+        if not self._confirm("Supprimer l'agent « %s » ?"
+                             % self.selected_agent):
+            return
+        key = (self.selected_ws, self.selected_agent)
+        if key in self.sessions:
+            self.sessions[key].kill()
+            del self.sessions[key]
+        try:
+            self.store.remove_agent(self.selected_ws, self.selected_agent)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.selected_agent = None
+        self.agent_cursor = 0
+
+    def _quit(self):
+        n = sum(1 for s in self.sessions.values() if s.is_running())
+        msg = ("Quitter pdterm ? %d agent(s) en cours seront arrêtés."
+               % n) if n else "Quitter pdterm ?"
+        if self._confirm(msg):
+            for sess in self.sessions.values():
+                sess.kill()
+            self.running = False
+
+    # -- boîtes de dialogue ---------------------------------------------------------------
+
+    def _prompt(self, title, initial="", hint=""):
+        rows, cols = self.stdscr.getmaxyx()
+        w = min(max(50, len(title) + 20), cols - 4)
+        h = 6 if hint else 5
+        y = (rows - h) // 2
+        x = (cols - w) // 2
+        win = curses.newwin(h, w, y, x)
+        win.keypad(True)
+        text = initial
+        curses.curs_set(1)
+        try:
+            while True:
+                win.erase()
+                win.border()
+                self._safe_addstr(win, 1, 2, title[:w - 4], curses.A_BOLD)
+                shown = text[-(w - 6):]
+                self._safe_addstr(win, 2, 2, shown)
+                if hint:
+                    self._safe_addstr(win, 3, 2, hint[:w - 4],
+                                      curses.A_DIM)
+                win.move(2, 2 + len(shown))
+                win.refresh()
+                ch = win.get_wch()
+                if isinstance(ch, int):
+                    if ch in (curses.KEY_BACKSPACE, 127, 8):
+                        text = text[:-1]
+                    elif ch in (curses.KEY_ENTER, 10, 13):
+                        return text
+                    elif ch == curses.KEY_RESIZE:
+                        return self._prompt(title, text, hint)
+                else:
+                    if ch in ("\r", "\n"):
+                        return text
+                    if ch == "\x1b":
+                        return None
+                    if ch == "\x7f" or ch == "\b":
+                        text = text[:-1]
+                    elif ord(ch) >= 32 and len(text) < w - 6:
+                        text += ch
+        finally:
+            curses.curs_set(0)
+
+    def _confirm(self, question):
+        rows, cols = self.stdscr.getmaxyx()
+        w = min(max(46, len(question) + 8), cols - 4)
+        h = 5
+        y = (rows - h) // 2
+        x = (cols - w) // 2
+        win = curses.newwin(h, w, y, x)
+        win.keypad(True)
+        while True:
+            win.erase()
+            win.border()
+            self._safe_addstr(win, 1, 2, question[:w - 4], curses.A_BOLD)
+            self._safe_addstr(win, 3, 2, "[o] oui   [n] non", curses.A_DIM)
+            win.refresh()
+            ch = win.get_wch()
+            if isinstance(ch, str):
+                if ch in "oOyY":
+                    return True
+                if ch in "nN" or ch == "\x1b":
+                    return False
+            elif ch in (curses.KEY_ENTER, 10, 13):
+                return False
+            elif ch == curses.KEY_RESIZE:
+                return self._confirm(question)
+
+    def _safe_addstr(self, win_or_scr, y, x, text, attr=0):
+        try:
+            win_or_scr.addstr(y, x, text, attr)
+        except curses.error:
+            pass
+
+    # -- dessin -----------------------------------------------------------------------
+
+    def _draw(self):
+        s = self.stdscr
+        s.erase()
+        lay = self._layout()
+        self._buttons = []
+        self._panel_buttons = []
+        self._draw_panel(lay["ws"], "Espaces", self.store.names(),
+                         self.ws_cursor, self.selected_ws,
+                         self.focus == "workspaces", self._ws_badge,
+                         plus_action="add_ws")
+        agents = [a["name"] for a in self._agents()]
+        self._draw_panel(lay["ag"], "Agents", agents, self.agent_cursor,
+                         self.selected_agent, self.focus == "agents",
+                         self._agent_badge, plus_action="add_agent",
+                         bottom_buttons=[("Démarrer", "start"),
+                                         ("Arrêter", "stop")])
+        self._draw_terminal(lay["term"])
+        self._draw_status(lay)
+        s.refresh()
+
+    def _ws_badge(self, name):
+        return ""
+
+    def _agent_badge(self, name):
+        sess = self.sessions.get((self.selected_ws, name))
+        if sess is None:
+            return " "
+        if sess.is_running():
+            return "\u25cf"     # ● en cours
+        return "\u00d7"         # × terminé
+
+    def _draw_panel(self, rect, title, items, cursor, selected, focused,
+                    badge=None, plus_action=None, bottom_buttons=None):
+        s = self.stdscr
+        y, x, w, h = rect
+        # Titre, filet, puis bouton « +New » collé au bord droit.
+        btn = " +New " if plus_action else ""
+        self._safe_addstr(s, y, x, " %s " % title,
+                          self._ui_attr(bold=focused))
+        bx = x + w - len(btn) - 1
+        if btn:
+            rule_start = x + len(title) + 2
+            rule_len = max(0, bx - 1 - rule_start)
+            self._safe_addstr(s, y, rule_start, "─" * rule_len)
+            self._safe_addstr(s, y, bx, btn, self._ui_attr(bold=focused))
+            self._panel_buttons.append((y, bx, bx + len(btn), plus_action))
+        else:
+            self._safe_addstr(s, y, x + len(title) + 2,
+                              "─" * (w - len(title) - 2))
+        for i, name in enumerate(items[:h - 2]):
+            mark = "\u203a" if name == selected else " "
+            line = " %s %s " % (mark, name)
+            if badge:
+                line = " %s%s %s" % (mark, badge(name), name)
+            line = line[:w].ljust(w)
+            if i == cursor and focused:
+                self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr(True))
+            elif name == selected:
+                self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr())
+            else:
+                self._safe_addstr(s, y + 1 + i, x, line)
+        if not items:
+            self._safe_addstr(s, y + 1, x, " (vide)", curses.A_DIM)
+        # Boutons d'action sur la dernière ligne du panneau.
+        if bottom_buttons and h >= 2:
+            by = y + h - 1
+            self._safe_addstr(s, by, x, " " * w)
+            bx = x + 1
+            for label, action in bottom_buttons:
+                text = "[%s] " % label
+                if bx + len(text) > x + w:
+                    break
+                self._safe_addstr(s, by, bx, text, self._ui_attr())
+                self._panel_buttons.append(
+                    (by, bx, bx + len(label) + 2, action))
+                bx += len(text)
+
+    def _draw_terminal(self, rect):
+        s = self.stdscr
+        ty, tx, tw, th = rect
+        sess = self._current_session()
+        if sess is None:
+            self._draw_terminal_placeholder(rect)
+            return
+        with sess.view() as emu:
+            lines = emu.visible_lines(self.scroll_offset)
+            self._view_total = len(lines)
+            self._view_start = max(0, self._view_total - th)
+            sel = self._norm_selection()
+            total = self._view_total
+            cursor_on = (self.focus == "terminal" and emu.cursor_visible
+                         and self.scroll_offset == 0 and sess.is_running())
+            cx, cy = emu.x, emu.y
+            cursor_idx = len(emu.scrollback) + cy
+            for py in range(th):
+                idx = self._view_start + py
+                if idx >= total:
+                    continue
+                row = lines[idx]
+                yfb = total - 1 - idx
+                for px in range(min(tw, emu.cols)):
+                    cell = row[px]
+                    if cell[4]:
+                        continue
+                    ch, fg, bg, attrs, _ = cell
+                    a = self._attr(fg, bg, attrs)
+                    if sel and self._in_selection(sel, px, yfb):
+                        a ^= curses.A_REVERSE
+                    if cursor_on and idx == cursor_idx and px == cx:
+                        a |= curses.A_REVERSE
+                    if attrs & vt.INVISIBLE:
+                        ch = " "
+                    if ch == "" or ch is None:
+                        ch = " "
+                    self._safe_addstr(s, ty + py, tx + px, ch, a)
+
+    def _draw_terminal_placeholder(self, rect):
+        s = self.stdscr
+        ty, tx, tw, th = rect
+        if self.selected_ws is None:
+            msg = "Créez un espace de travail ([a] en haut à gauche)"
+        elif self.selected_agent is None:
+            msg = "Sélectionnez un agent ([Entrée] dans la liste)"
+        else:
+            agent = None
+            for a in self._agents():
+                if a["name"] == self.selected_agent:
+                    agent = a
+                    break
+            sess = self._current_session()
+            if sess is not None and not sess.is_running():
+                msg = ("Agent « %s » terminé (code %s) — [s] relance"
+                       % (self.selected_agent, sess.exit_code))
+            else:
+                msg = "Agent « %s » arrêté — [s] démarre" % self.selected_agent
+                if agent:
+                    msg += " — commande : %s" % agent["command"]
+        center = ty + th // 2
+        self._safe_addstr(s, center, tx + 2,
+                          msg[:max(0, tw - 4)], curses.A_DIM)
+
+    def _norm_selection(self):
+        if not self.selection:
+            return None
+        (c0, y0), (c1, y1) = self.selection
+        if (y0, c0) > (y1, c1):
+            return ((c1, y1), (c0, y0))
+        return ((c0, y0), (c1, y1))
+
+    def _in_selection(self, sel, col, yfb):
+        (c0, y0), (c1, y1) = sel
+        if y0 == y1:
+            return yfb == y0 and c0 <= col <= c1
+        if yfb == y0:
+            return col >= c0
+        if yfb == y1:
+            return col <= c1
+        return y0 < yfb < y1
+
+    def _attr(self, fg, bg, attrs):
+        a = 0
+        if fg is not None or bg is not None:
+            f = _to_palette(vt.color_to_256(fg), self.colors_n)
+            b = _to_palette(vt.color_to_256(bg), self.colors_n)
+            key = (f, b)
+            pair = self.pair_cache.get(key)
+            if pair is None:
+                if self.next_pair < getattr(curses, "COLOR_PAIRS", 256):
+                    try:
+                        curses.init_pair(self.next_pair, f, b)
+                        pair = self.next_pair
+                        self.next_pair += 1
+                    except curses.error:
+                        pair = 0
+                else:
+                    pair = 0
+                self.pair_cache[key] = pair
+            if pair:
+                a |= curses.color_pair(pair)
+        if attrs & vt.BOLD:
+            a |= curses.A_BOLD
+        if attrs & vt.DIM:
+            a |= curses.A_DIM
+        if attrs & vt.UNDERLINE:
+            a |= curses.A_UNDERLINE
+        if attrs & vt.BLINK:
+            a |= curses.A_BLINK
+        if attrs & vt.REVERSE:
+            a |= curses.A_REVERSE
+        if attrs & vt.ITALIC and hasattr(curses, "A_ITALIC"):
+            a |= curses.A_ITALIC
+        return a
+
+    # Orange sur fond de section, texte noir ; réduit automatiquement à
+    # la palette du terminal hôte par _to_palette (jaune en 8 couleurs).
+    UI_FG = 0      # noir
+    UI_BG = 208    # orange, palette xterm 256
+
+    def _ui_attr(self, bold=False):
+        return self._attr(self.UI_FG, self.UI_BG, vt.BOLD if bold else 0)
+
+    def _draw_status(self, lay):
+        s = self.stdscr
+        sy, sx, sw, sh = lay["status"]
+        self._buttons = []
+        buttons = [
+            ("a", "espace", "ws"),
+            ("r", "renommer", "rename"),
+            ("d", "supprimer", "delete"),
+            ("n", "agent", "agent"),
+            ("s", "start/stop", "start"),
+            ("q", "quitter", "quit"),
+        ]
+        x = 0
+        for key, label, action in buttons:
+            text = " [%s]%s " % (key.upper(), label)
+            self._safe_addstr(s, sy, x, text, curses.A_REVERSE)
+            self._buttons.append((x, x + len(text), action))
+            x += len(text)
+        msg = self.message
+        if self.scroll_offset:
+            msg = "(historique −%d) %s" % (self.scroll_offset, msg)
+        if self.focus == "terminal":
+            hint = "Maj+Tab : sortir du terminal"
+        else:
+            hint = "Tab : focus suivant"
+        tail = hint
+        self._safe_addstr(s, sy, max(x, sw - len(tail) - 1), tail, curses.A_DIM)
+        if msg:
+            self._safe_addstr(s, sy, x + 1, msg[:sw - x - len(tail) - 3])

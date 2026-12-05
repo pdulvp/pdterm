@@ -1,0 +1,202 @@
+"""Sessions agents : un processus lancé dans un PTY, persistant.
+
+Une session vit indépendamment de l'affichage : tant que pdterm tourne,
+l'agent continue de s'exécuter en tâche de fond quand on regarde un autre
+agent. Un thread de lecture alimente en continu l'émulateur de terminal
+(pdterm.vt), si bien qu'en revenant sur l'agent on retrouve son écran à
+jour, historique compris.
+"""
+
+import fcntl
+import os
+import select
+import signal
+import struct
+import subprocess
+import termios
+import threading
+from contextlib import contextmanager
+
+from .vt import Terminal
+
+READ_CHUNK = 65536
+
+
+class Session:
+    """Un agent en cours d'exécution : PTY, émulateur, code de sortie.
+
+    `state` vaut « running » tant que le processus vit, puis « exited » ;
+    `exit_code` est alors renseigné. Les sessions ne sont pas relancées
+    au démarrage de pdterm : seuls le nom et la commande sont persistés.
+    """
+
+    def __init__(self, workspace_name, workspace_path, agent_name, command,
+                 cols=80, rows=24):
+        self.workspace_name = workspace_name
+        self.workspace_path = workspace_path
+        self.agent_name = agent_name
+        self.command = command
+        self.state = "running"
+        self.exit_code = None
+
+        self.master_fd, slave_fd = os.openpty()
+        self._set_winsize(cols, rows)
+
+        env = dict(os.environ)
+        env.update({
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "PDTERM_WORKSPACE_NAME": workspace_name,
+            "PDTERM_WORKSPACE_PATH": workspace_path,
+            "PDTERM_AGENT_NAME": agent_name,
+        })
+        self.proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=workspace_path,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            close_fds=True,
+            preexec_fn=self._child_setup(slave_fd),
+        )
+        os.close(slave_fd)
+
+        self.emulator = Terminal(cols, rows, reply=self._write_bytes,
+                                 title_cb=self._set_title)
+        self.title = agent_name
+        self._lock = threading.Lock()
+        self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._reader.start()
+        self._watcher = threading.Thread(target=self._wait, daemon=True)
+        self._watcher.start()
+
+    @staticmethod
+    def _child_setup(slave_fd):
+        """Dans l'enfant : nouvelle session, tty de contrôle, premier plan.
+
+        Sans TIOCSPGRP explicite, le groupe de processus d'avant-plan du
+        tty n'est pas garanti : les caractères générant un signal
+        (Ctrl+C, Ctrl+Z) ne seraient alors pas délivrés à l'agent.
+        """
+        def setup():
+            os.setsid()
+            try:
+                fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+            except OSError:
+                pass
+            try:
+                fcntl.ioctl(slave_fd, termios.TIOCSPGRP,
+                            struct.pack("i", os.getpgrp()))
+            except OSError:
+                pass
+        return setup
+
+    # -- lecture et fin de vie --------------------------------------------------
+
+    def _pump(self):
+        """Lit le PTY en boucle et nourrit l'émulateur."""
+        while True:
+            try:
+                ready, _, _ = select.select([self.master_fd], [], [], 0.5)
+                if not ready:
+                    if self.proc.poll() is not None:
+                        break
+                    continue
+                data = os.read(self.master_fd, READ_CHUNK)
+            except OSError:
+                break
+            if not data:
+                break
+            with self._lock:
+                self.emulator.feed(data)
+        with self._lock:
+            # Dernier jet : tout ce qui reste à décoder.
+            try:
+                while True:
+                    ready, _, _ = select.select([self.master_fd], [], [], 0)
+                    if not ready:
+                        break
+                    data = os.read(self.master_fd, READ_CHUNK)
+                    if not data:
+                        break
+                    self.emulator.feed(data)
+            except OSError:
+                pass
+
+    def _wait(self):
+        code = self.proc.wait()
+        self.state = "exited"
+        self.exit_code = code
+
+    # -- écriture, redimensionnement, arrêt ---------------------------------------
+
+    def _write_bytes(self, data):
+        """Réponses de l'émulateur vers l'application hôte."""
+        try:
+            os.write(self.master_fd, data)
+        except OSError:
+            pass
+
+    def _set_title(self, title):
+        self.title = title or self.agent_name
+
+    def write(self, data):
+        """Envoie des octets saisis par l'utilisateur vers le PTY."""
+        try:
+            os.write(self.master_fd, data)
+        except OSError:
+            pass
+
+    def _set_winsize(self, cols, rows):
+        packed = struct.pack("HHHH", rows, cols, 0, 0)
+        try:
+            fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, packed)
+        except OSError:
+            pass
+
+    def resize(self, cols, rows):
+        """Redimensionne le PTY ; l'enfant reçoit SIGWINCH."""
+        with self._lock:
+            self.emulator.resize(cols, rows)
+        self._set_winsize(cols, rows)
+        try:
+            os.kill(self.proc.pid, signal.SIGWINCH)
+        except OSError:
+            pass
+
+    def kill(self):
+        """Termine l'agent : SIGHUP au processus, comme une fermeture de tty."""
+        if self.proc.poll() is None:
+            try:
+                os.kill(self.proc.pid, signal.SIGHUP)
+            except OSError:
+                pass
+        try:
+            os.close(self.master_fd)
+        except OSError:
+            pass
+
+    # -- état pour l'interface ------------------------------------------------------
+
+    def is_running(self):
+        return self.state == "running"
+
+    @contextmanager
+    def view(self):
+        """Accès verrouillé à l'émulateur, pour lire l'écran ou encoder."""
+        with self._lock:
+            yield self.emulator
+
+    def has_output(self):
+        """Vrai si l'émulateur a reçu du contenu depuis le dernier appel."""
+        with self._lock:
+            dirty = self.emulator.dirty
+            self.emulator.dirty = False
+            return dirty
+
+
+def default_shell_command():
+    shell = os.environ.get("SHELL") or "/bin/bash"
+    return shell + " --login"
