@@ -1248,12 +1248,21 @@ class App:
                 val = vals[i][0]
                 off = max(0, min(pos[i] - visw + 1, max(0, len(val) - visw)))
                 self._safe_addstr(win, 2 + i, 2 + prefix, val[off:off + visw])
-                win.move(2 + i, 2 + prefix + (pos[i] - off))
             if error:
                 self._safe_addstr(win, h - 3, 2, error[:w - 4], curses.A_BOLD)
             self._safe_addstr(win, h - 2, 2,
                               "Entrée : valider — Échap : annuler — "
                               "Tab : champ suivant", curses.A_DIM)
+            # Curseur sur la valeur du champ actif, APRÈS tous les
+            # tracés : addstr avance le curseur de la fenêtre, un
+            # déplacement antérieur serait écrasé par la ligne d'aide.
+            val = vals[cur][0]
+            off = max(0, min(pos[cur] - visw + 1, max(0, len(val) - visw)))
+            cx = min(2 + prefix + (pos[cur] - off), w - 2)
+            try:
+                win.move(2 + cur, cx)
+            except curses.error:
+                pass
             win.refresh()
 
         def validate():
