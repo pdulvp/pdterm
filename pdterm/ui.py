@@ -1090,7 +1090,8 @@ class App:
             win.erase()
             win.border()
             self._safe_addstr(win, 1, 2, question[:w - 4], curses.A_BOLD)
-            self._safe_addstr(win, 3, 2, "[o] oui   [n] non", curses.A_DIM)
+            self._safe_addstr(win, 3, 2, "[o] oui   [n] non — Entrée : oui",
+                              curses.A_DIM)
             win.refresh()
             ch = win.get_wch()
             if isinstance(ch, str):
@@ -1098,8 +1099,10 @@ class App:
                     return True
                 if ch in "nN" or ch == "\x1b":
                     return False
+                if ch in ("\r", "\n"):
+                    return True
             elif ch in (curses.KEY_ENTER, 10, 13):
-                return False
+                return True
             elif ch == curses.KEY_RESIZE:
                 return self._confirm(question)
 
@@ -1292,20 +1295,21 @@ class App:
                     badge=None, plus_action=None, bottom_buttons=None):
         s = self.stdscr
         y, x, w, h = rect
-        # Titre, filet, puis bouton « +New » collé au bord droit.
-        btn = " +New " if plus_action else ""
-        self._safe_addstr(s, y, x, " %s " % title,
-                          self._ui_attr(bold=focused))
-        bx = x + w - len(btn) - 1
+        orange = self._ui_orange_attr()
+        # Titre, filet, puis bouton « [New] » collé au bord droit.
+        btn = "[New]" if plus_action else ""
+        self._safe_addstr(s, y, x, " %s " % title.upper(),
+                          self._ui_orange_attr(bold=focused))
+        bx = x + w - len(btn) if btn else 0
         if btn:
-            rule_start = x + len(title) + 2
+            rule_start = x + len(title) + 3
             rule_len = max(0, bx - 1 - rule_start)
-            self._safe_addstr(s, y, rule_start, "─" * rule_len)
-            self._safe_addstr(s, y, bx, btn, self._ui_attr(bold=focused))
+            self._safe_addstr(s, y, rule_start, "─" * rule_len, orange)
+            self._safe_addstr(s, y, bx, btn, orange)
             self._panel_buttons.append((y, bx, bx + len(btn), plus_action))
         else:
-            self._safe_addstr(s, y, x + len(title) + 2,
-                              "─" * (w - len(title) - 2))
+            self._safe_addstr(s, y, x + len(title) + 3,
+                              "─" * (w - len(title) - 3), orange)
         for i, name in enumerate(items[:h - 2]):
             mark = "\u203a" if name == selected else " "
             line = " %s %s " % (mark, name)
@@ -1320,28 +1324,29 @@ class App:
                 self._safe_addstr(s, y + 1 + i, x, line)
         if not items:
             self._safe_addstr(s, y + 1, x, " (vide)", curses.A_DIM)
-        # Boutons d'action sur la dernière ligne du panneau.
+        # Boutons d'action sur la dernière ligne du panneau : le bouton
+        # seul est orange, l'espace qui suit reste noir.
         if bottom_buttons and h >= 2:
             by = y + h - 1
             self._safe_addstr(s, by, x, " " * w)
             bx = x + 1
             for label, action in bottom_buttons:
-                text = "[%s] " % label
+                text = "[%s]" % label
                 if bx + len(text) > x + w:
                     break
-                self._safe_addstr(s, by, bx, text, self._ui_attr())
-                self._panel_buttons.append(
-                    (by, bx, bx + len(label) + 2, action))
-                bx += len(text)
+                self._safe_addstr(s, by, bx, text, orange)
+                self._panel_buttons.append((by, bx, bx + len(text), action))
+                bx += len(text) + 1
 
     def _draw_schedule(self, rect):
         """Section planification : intervalle et prochain lancement."""
         s = self.stdscr
         y, x, w, h = rect
-        title = "Planification"
-        self._safe_addstr(s, y, x, " %s " % title, self._ui_attr())
-        self._safe_addstr(s, y, x + len(title) + 2,
-                          "─" * (w - len(title) - 2))
+        orange = self._ui_orange_attr()
+        title = " PLANIFICATION "
+        self._safe_addstr(s, y, x, title, orange)
+        self._safe_addstr(s, y, x + len(title),
+                          "─" * (w - len(title)), orange)
         agent = self._scheduled_agent() if self.selected_agent else None
         if agent is None:
             self._safe_addstr(s, y + 1, x, " (aucun agent sélectionné)",
@@ -1365,13 +1370,12 @@ class App:
         for label, action in (("Ajouter", "sched_add"),
                               ("Régler", "sched_edit"),
                               ("Supprimer", "sched_del")):
-            text = "[%s] " % label
+            text = "[%s]" % label
             if bx + len(text) > x + w:
                 break
-            self._safe_addstr(s, by, bx, text, self._ui_attr())
-            self._panel_buttons.append(
-                (by, bx, bx + len(label) + 2, action))
-            bx += len(text)
+            self._safe_addstr(s, by, bx, text, orange)
+            self._panel_buttons.append((by, bx, bx + len(text), action))
+            bx += len(text) + 1
 
     def _draw_terminal(self, rect):
         s = self.stdscr
@@ -1456,8 +1460,11 @@ class App:
         if not launches:
             self.launch_sel = None
         # Panneau du haut : les 10 derniers lancements.
-        self._safe_addstr(s, ly, lx, " Lancements ", self._ui_attr())
-        self._safe_addstr(s, ly, lx + 13, "─" * max(0, lw - 14))
+        orange = self._ui_orange_attr()
+        title = " LANCEMENTS "
+        self._safe_addstr(s, ly, lx, title, orange)
+        self._safe_addstr(s, ly, lx + len(title),
+                          "─" * max(0, lw - len(title)), orange)
         if not launches:
             self._safe_addstr(s, ly + 1, lx + 1,
                               "(aucun lancement enregistré)", curses.A_DIM)
@@ -1493,9 +1500,10 @@ class App:
                  if self.launch_sel else "aucun")
         if sess is not None and not sess.is_running():
             label += " — terminé (code %s)" % sess.exit_code
-        self._safe_addstr(s, jy, jx, " Journal %s " % label, self._ui_attr())
-        self._safe_addstr(s, jy, jx + len(" Journal %s " % label) - 1,
-                          "─" * max(0, jw - len(" Journal %s " % label)))
+        head = " JOURNAL %s " % label
+        self._safe_addstr(s, jy, jx, head[:jw], orange)
+        self._safe_addstr(s, jy, jx + len(head), "─" * max(0, jw - len(head)),
+                          orange)
         text = ""
         if self.launch_sel:
             text = _strip_ansi(read_launch_tail(self.selected_ws,
@@ -1565,14 +1573,19 @@ class App:
     def _ui_attr(self, bold=False):
         return self._attr(self.UI_FG, self.UI_BG, vt.BOLD if bold else 0)
 
+    def _ui_orange_attr(self, bold=False):
+        """Orange sur fond noir : titres, boutons, filets."""
+        return self._attr(self.UI_BG, None, vt.BOLD if bold else 0)
+
     def _draw_separator(self, lay):
         """Filet vertical entre les panneaux de gauche et le terminal."""
         sep = lay.get("sep")
         if sep is None:
             return
         x, bottom = sep
+        attr = self._ui_orange_attr()
         for y in range(bottom):
-            self._safe_addstr(self.stdscr, y, x, "│", curses.A_DIM)
+            self._safe_addstr(self.stdscr, y, x, "│", attr)
 
     def _draw_status(self, lay):
         s = self.stdscr
