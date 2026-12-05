@@ -10,16 +10,50 @@ jour, historique compris.
 import fcntl
 import os
 import select
+import shutil
 import signal
 import struct
 import subprocess
 import termios
 import threading
+import time
 from contextlib import contextmanager
 
 from .vt import Terminal
 
 READ_CHUNK = 65536
+
+# Durée de silence (sortie et CPU) avant de considérer un agent au repos,
+# et période d'échantillonnage de la consommation CPU.
+QUIET_DELAY = 1.0
+CPU_SAMPLE = 0.5
+
+# PATH du shell de login, interrogé au besoin et mis en cache : pdterm
+# lancé depuis un IDE ou un service hérite parfois d'un PATH restreint
+# qui ignore les outils de l'utilisateur (vibe dans ~/.local/bin,
+# opencode, claude…).
+_LOGIN_PATH_CACHE = None
+
+
+def _login_shell_path():
+    """PATH du shell de login de l'utilisateur, ou « » si indisponible.
+
+    Seul un résultat positif est mis en cache : un échec passager (profile
+    lent au premier appel) sera retenté au prochain démarrage d'agent.
+    """
+    global _LOGIN_PATH_CACHE
+    if _LOGIN_PATH_CACHE:
+        return _LOGIN_PATH_CACHE
+    shell = os.environ.get("SHELL") or "/bin/bash"
+    try:
+        out = subprocess.run([shell, "-lc", 'printf %s "$PATH"'],
+                             capture_output=True, text=True, timeout=5)
+        path = out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        path = ""
+    if path:
+        _LOGIN_PATH_CACHE = path
+    return path
 
 
 class Session:
@@ -52,6 +86,13 @@ class Session:
         })
         if extra_env:
             env.update(extra_env)
+        # Commande absente du PATH hérité : repli sur le PATH du shell
+        # de login, qui connaît les outils installés par l'utilisateur.
+        first = command.split()[0] if command.split() else ""
+        if first and shutil.which(first, path=env.get("PATH")) is None:
+            login = _login_shell_path()
+            if login:
+                env["PATH"] = login + os.pathsep + env.get("PATH", "")
         self.proc = subprocess.Popen(
             command,
             shell=True,
@@ -68,6 +109,10 @@ class Session:
         self.emulator = Terminal(cols, rows, reply=self._write_bytes,
                                  title_cb=self._set_title)
         self.title = agent_name
+        self.last_output = time.monotonic()
+        self._cpu_at = 0.0
+        self._cpu_prev = None
+        self._cpu_busy = False
         self._lock = threading.Lock()
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
@@ -111,6 +156,7 @@ class Session:
                 break
             if not data:
                 break
+            self.last_output = time.monotonic()
             with self._lock:
                 self.emulator.feed(data)
         with self._lock:
@@ -123,6 +169,7 @@ class Session:
                     data = os.read(self.master_fd, READ_CHUNK)
                     if not data:
                         break
+                    self.last_output = time.monotonic()
                     self.emulator.feed(data)
             except OSError:
                 pass
@@ -184,6 +231,60 @@ class Session:
 
     def is_running(self):
         return self.state == "running"
+
+    def _cpu_ticks(self):
+        """Jiffies CPU du processus et de ses descendants vivants.
+
+        Somme de utime+stime+cutime+cstime du fils direct et de
+        utime+stime des processus dont le père est ce fils : une
+        commande lancée par le shell se voit ainsi même si elle
+        s'exécute silencieusement.
+        """
+        def jiffies(pid, with_children):
+            try:
+                with open("/proc/%d/stat" % pid) as f:
+                    # comm peut contenir des espaces : couper après « ) »
+                    rest = f.read().rpartition(")")[2].split()
+                fields = (11, 12, 13, 14) if with_children else (11, 12)
+                return sum(int(rest[i]) for i in fields)
+            except (OSError, ValueError, IndexError):
+                return 0
+        total = jiffies(self.proc.pid, True)
+        try:
+            for name in os.listdir("/proc"):
+                if not name.isdigit():
+                    continue
+                try:
+                    with open("/proc/%s/stat" % name) as f:
+                        data = f.read()
+                    rest = data.rpartition(")")[2].split()
+                    if int(rest[1]) == self.proc.pid:
+                        total += jiffies(int(name), False)
+                except (OSError, ValueError, IndexError):
+                    continue
+        except OSError:
+            pass
+        return total
+
+    def is_busy(self):
+        """Vrai si l'agent semble travailler.
+
+        Occupé si une sortie du PTY date de moins de QUIET_DELAY, ou si
+        la consommation CPU du processus (échantillonnée toutes les
+        CPU_SAMPLE secondes) progresse.
+        """
+        if not self.is_running():
+            return False
+        now = time.monotonic()
+        if now - self.last_output < QUIET_DELAY:
+            return True
+        if now - self._cpu_at >= CPU_SAMPLE:
+            self._cpu_at = now
+            ticks = self._cpu_ticks()
+            if self._cpu_prev is not None:
+                self._cpu_busy = ticks > self._cpu_prev
+            self._cpu_prev = ticks
+        return self._cpu_busy
 
     @contextmanager
     def view(self):

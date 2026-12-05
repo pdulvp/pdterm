@@ -12,6 +12,7 @@ la molette (historique ou application), la sélection et le collage.
 
 import curses
 import os
+import time
 
 from . import vt
 from .session import Session
@@ -1022,12 +1023,21 @@ class App:
     def _ws_badge(self, name):
         return ""
 
+    # Frames du spinner affiché à côté d'un agent qui travaille : sortie
+    # récente ou CPU actif (Session.is_busy). Tourné par l'horloge, la
+    # boucle de dessin (~12 i/s) suffit à l'animer.
+    SPINNER = ("\u280b\u2819\u2839\u2838\u283c\u2834"
+               "\u2826\u2827\u2807\u280f")
+
     def _agent_badge(self, name):
         sess = self.sessions.get((self.selected_ws, name))
         if sess is None:
             return " "
         if sess.is_running():
-            return "\u25cf"     # ● en cours
+            if sess.is_busy():
+                frame = int(time.monotonic() * 8) % len(self.SPINNER)
+                return self.SPINNER[frame]
+            return "\u25cf"     # ● en cours, au repos
         return "\u00d7"         # × terminé
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,

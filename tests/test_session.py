@@ -58,6 +58,59 @@ class SessionTest(unittest.TestCase):
         finally:
             s.kill()
 
+    def test_busy_recent_output(self):
+        s = Session("ws", self.dir, "test", "echo bonjour ; sleep 5",
+                    cols=40, rows=10)
+        try:
+            # Sortie fraîche : occupé tout de suite…
+            self.assertTrue(s.is_busy())
+            # … puis au repos après QUIET_DELAY de silence (le sleep ne
+            # consomme pas de CPU).
+            time.sleep(1.3)
+            self.assertFalse(s.is_busy())
+        finally:
+            s.kill()
+
+    def test_busy_cpu(self):
+        # Commande muette mais gourmande : occupé sans aucune sortie.
+        s = Session("ws", self.dir, "test",
+                    "yes > /dev/null 2>&1 & sleep 8", cols=40, rows=10)
+        try:
+            time.sleep(1.3)
+            self.assertTrue(wait_for(s.is_busy, 3.0))
+        finally:
+            s.kill()
+
+    def test_busy_not_running(self):
+        s = Session("ws", self.dir, "test", "true", cols=40, rows=10)
+        try:
+            self.assertTrue(wait_for(lambda: not s.is_running(), 5.0))
+            self.assertFalse(s.is_busy())
+        finally:
+            s.kill()
+
+    def test_command_out_of_path_uses_login_path(self):
+        import pdterm.session as sess_mod
+        bindir = tempfile.mkdtemp()
+        tool = os.path.join(bindir, "pdterm-fake-tool")
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\necho trouvé-par-login\n")
+        os.chmod(tool, 0o755)
+        old_path = os.environ["PATH"]
+        old_cache = sess_mod._LOGIN_PATH_CACHE
+        os.environ["PATH"] = "/usr/bin:/bin"
+        sess_mod._LOGIN_PATH_CACHE = bindir
+        try:
+            s = Session("ws", self.dir, "test", "pdterm-fake-tool",
+                        cols=40, rows=10)
+            self.assertTrue(wait_for(
+                lambda: any("trouvé-par-login" in "".join(c[0] for c in row)
+                            for row in s.emulator.grid)))
+            s.kill()
+        finally:
+            os.environ["PATH"] = old_path
+            sess_mod._LOGIN_PATH_CACHE = old_cache
+
     def test_terminal_type(self):
         s = Session("ws", self.dir, "t", "echo $TERM", cols=40, rows=10)
         try:

@@ -13,6 +13,17 @@ sont persistés dans `~/.config/pdterm/config.json` (surcharge :
 `PDTERM_CONFIG` ou `--config`) ; les agents ne sont jamais démarrés
 automatiquement, l'affichage d'un agent arrêté propose de le lancer.
 
+Un agent qui travaille est signalé par un badge animé (spinner braille)
+à côté de son nom : le badge tourne tant que l'agent produit une sortie
+récente ou consomme du CPU (détection par `/proc`, sans dépendance), et
+revient à « ● » au repos. Une commande silencieuse et sans calcul (un
+`sleep`, une attente réseau) reste au repos.
+
+Si la commande d'un agent n'existe pas dans le PATH hérité par pdterm
+(lancement depuis un IDE, par exemple), son PATH de login est récupéré
+auprès du shell de connexion et placé devant — les outils installés
+dans `~/.local/bin` ou via nvm restent ainsi accessibles.
+
 ## Lancement
 
 ```bash
