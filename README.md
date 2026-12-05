@@ -37,6 +37,12 @@ python3 -m pdterm --config /chemin/vers/config.json
 - **Tab** fait tourner le focus : espaces → agents → terminal ;
   depuis le terminal, **Maj+Tab** rend le focus à la liste des agents
   (c'est la seule touche que l'application garde dans le terminal).
+- **Cliquer un agent** sélectionne, affiche son terminal et y met le
+  focus : la saisie va directement dans l'agent, comme avec Entrée dans
+  la liste. Si l'agent est arrêté, la vue terminal affiche une invite ;
+  **Entrée** ou `s` le démarre, et la saisie reprend. Les flèches sont
+  reconnues quel que soit le mode du terminal (normal `\E[A` ou
+  application `\EOA`).
 - Les titres des sections et les lignes sélectionnées des panneaux
   Espaces et Agents sont en orange sur noir (réduit à la palette du
   terminal hôte s'il n'a pas 256 couleurs). Sélectionner un agent

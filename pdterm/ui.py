@@ -18,6 +18,24 @@ from .session import Session
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
 
+# Séquences d'échappement que curses ne traduit pas toujours : en mode
+# clavier (smkx) il n'attend que les formes du mode application (\EOA…),
+# mais certains terminaux envoient les formes normales (\E[A…). On les
+# traduit soi-même vers les codes curses logiques.
+ESCAPE_KEYS = {
+    "\x1b[Z": curses.KEY_BTAB,
+    "\x1b[A": curses.KEY_UP, "\x1bOA": curses.KEY_UP,
+    "\x1b[B": curses.KEY_DOWN, "\x1bOB": curses.KEY_DOWN,
+    "\x1b[C": curses.KEY_RIGHT, "\x1bOC": curses.KEY_RIGHT,
+    "\x1b[D": curses.KEY_LEFT, "\x1bOD": curses.KEY_LEFT,
+    "\x1b[H": curses.KEY_HOME, "\x1bOH": curses.KEY_HOME,
+    "\x1b[F": curses.KEY_END, "\x1bOF": curses.KEY_END,
+    "\x1b[2~": curses.KEY_IC,
+    "\x1b[3~": curses.KEY_DC,
+    "\x1b[5~": curses.KEY_PPAGE,
+    "\x1b[6~": curses.KEY_NPAGE,
+}
+
 # Les 16 couleurs de base, valeurs xterm, pour les terminaux 8 couleurs.
 BASE_16 = [
     (0, 0, 0), (205, 0, 0), (0, 205, 0), (205, 205, 0),
@@ -80,6 +98,7 @@ class App:
         self._buttons = []          # (x0, x1, action) de la barre d'état
         self._panel_buttons = []    # (y, x0, x1, action) des panneaux
         self._panel_consumed = False
+        self._pending_keys = []     # touches traduites lues trop tôt
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -108,11 +127,44 @@ class App:
         s.timeout(80)
         while self.running:
             self._draw()
-            try:
-                ch = s.get_wch()
-            except curses.error:
+            ch = self._next_key(s)
+            if ch is None:
                 continue
             self._handle_key(ch)
+
+    def _next_key(self, s):
+        r"""Prochaine touche, séquences d'échappement réassemblées.
+
+        curses laisse passer en caractères bruts les séquences qu'il ne
+        traduit pas (flèches du mode normal, \E[Z selon les terminaux) :
+        après un \x1b on relit sans attente ce qui suit, on traduit les
+        séquences connues, et une séquence inconnue est renvoyée telle
+        quelle pour être transmise au PTY. Une touche déjà traduite par
+        curses rencontrée pendant la relecture est mise en attente.
+        """
+        if self._pending_keys:
+            return self._pending_keys.pop(0)
+        try:
+            ch = s.get_wch()
+        except curses.error:
+            return None
+        if not (isinstance(ch, str) and ch == "\x1b"):
+            return ch
+        seq = ch
+        s.timeout(0)
+        try:
+            while len(seq) < 32:
+                try:
+                    nxt = s.get_wch()
+                except curses.error:
+                    break
+                if not isinstance(nxt, str):
+                    self._pending_keys.append(nxt)
+                    break
+                seq += nxt
+        finally:
+            s.timeout(80)
+        return ESCAPE_KEYS.get(seq, seq)
 
     # -- utilitaires ----------------------------------------------------------------
 
@@ -191,6 +243,9 @@ class App:
                 return
             self._terminal_key(ch)
             return
+        # Séquence d'échappement non traduite hors terminal : ignorée.
+        if isinstance(ch, str) and ch.startswith("\x1b") and len(ch) > 1:
+            return
         # Hors terminal, Ctrl+C et Ctrl+Z sont volontairement ignorés.
         if isinstance(ch, str) and ch in "\x03\x1a":
             return
@@ -259,6 +314,12 @@ class App:
     def _terminal_key(self, ch):
         s = self._current_session()
         if s is None or not s.is_running():
+            # Agent arrêté : Entrée ou s le démarre, le reste rappelle
+            # comment faire — mais ne quitte jamais ce focus.
+            if ch in ("s", "S", "\r", "\n") or ch == curses.KEY_ENTER:
+                self._start_agent()
+            else:
+                self._say("agent arrêté — [s] ou Entrée démarre")
             return
         self.scroll_offset = 0
         self.selection = None
@@ -353,7 +414,10 @@ class App:
                 self.agent_cursor = idx
                 self.selected_agent = names[idx]
                 self._sync_ws_cursor()
-                self.focus = "agents"
+                self._fit_displayed()
+                # Cliquer un agent affiche son terminal et y met le
+                # focus, comme Entrée dans la liste.
+                self.focus = "terminal"
         else:
             self.focus = "workspaces" if which == "ws" else "agents"
 
@@ -388,31 +452,29 @@ class App:
         s = self._current_session()
         col = mx - tx
         row = my - ty
-        if s is None:
+        self.focus = "terminal"
+        if s is None or not s.is_running():
+            self._say("agent arrêté — [s] ou Entrée démarre")
             return
         with s.view() as emu:
             mouse_on = emu.mouse_enabled()
             in_alt = emu.alt is not None
         if mouse_on:
             self._forward_mouse(s, bstate, col, row)
-            self.focus = "terminal"
             return
         # Molette : flèches en écran alternatif, historique sinon.
         if bstate & curses.BUTTON4_PRESSED:
-            self.focus = "terminal"
             if in_alt:
                 s.write(b"\x1b[A")
             else:
                 self._scroll(+SCROLL_STEP)
             return
         if bstate & curses.BUTTON5_PRESSED:
-            self.focus = "terminal"
             if in_alt:
                 s.write(b"\x1b[B")
             else:
                 self._scroll(-SCROLL_STEP)
             return
-        self.focus = "terminal"
         yfb = self._view_total - 1 - (self._view_start + row)
         if bstate & curses.BUTTON1_PRESSED:
             self.selection = ((col, yfb), (col, yfb))
@@ -896,7 +958,8 @@ class App:
                 msg = ("Agent « %s » terminé (code %s) — [s] relance"
                        % (self.selected_agent, sess.exit_code))
             else:
-                msg = "Agent « %s » arrêté — [s] démarre" % self.selected_agent
+                msg = ("Agent « %s » arrêté — [s] ou Entrée démarre"
+                       % self.selected_agent)
                 if agent:
                     msg += " — commande : %s" % agent["command"]
         center = ty + th // 2
