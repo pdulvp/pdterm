@@ -1305,7 +1305,7 @@ class App:
             rule_start = x + len(title) + 3
             rule_len = max(0, bx - 1 - rule_start)
             self._safe_addstr(s, y, rule_start, "─" * rule_len, orange)
-            self._safe_addstr(s, y, bx, btn, orange)
+            self._safe_addstr(s, y, bx, btn, self._ui_attr())
             self._panel_buttons.append((y, bx, bx + len(btn), plus_action))
         else:
             self._safe_addstr(s, y, x + len(title) + 3,
@@ -1334,7 +1334,7 @@ class App:
                 text = "[%s]" % label
                 if bx + len(text) > x + w:
                     break
-                self._safe_addstr(s, by, bx, text, orange)
+                self._safe_addstr(s, by, bx, text, self._ui_attr())
                 self._panel_buttons.append((by, bx, bx + len(text), action))
                 bx += len(text) + 1
 
@@ -1373,7 +1373,7 @@ class App:
             text = "[%s]" % label
             if bx + len(text) > x + w:
                 break
-            self._safe_addstr(s, by, bx, text, orange)
+            self._safe_addstr(s, by, bx, text, self._ui_attr())
             self._panel_buttons.append((by, bx, bx + len(text), action))
             bx += len(text) + 1
 
