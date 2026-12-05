@@ -1474,17 +1474,16 @@ class App:
                 tag, tag_attr = "OK", self._attr(2, None, vt.BOLD)
             else:
                 tag, tag_attr = "KO", self._attr(1, None, vt.BOLD)
-            line = " %s %s " % (mark, label)
-            pad = max(0, lw - len(line) - len(tag) - 1)
-            line = line + " " * pad + tag
-            line = line[:lw].ljust(lw)
+            # Le préfixe est borné pour que l'étiquette tombe exactement
+            # en fin de ligne : la coloration couvre alors tout le tag.
+            prefix = (" %s %s " % (mark, label))[:max(0, lw - len(tag))]
+            plain = prefix.ljust(max(0, lw - len(tag)))
+            x_tag = lx + len(plain)
             if name == self.launch_sel:
-                self._safe_addstr(s, ly + 1 + i, lx, line, self._ui_attr())
+                self._safe_addstr(s, ly + 1 + i, lx, plain, self._ui_attr())
             else:
-                self._safe_addstr(s, ly + 1 + i, lx, line[:len(line) - len(tag)])
-                self._safe_addstr(s, ly + 1 + i,
-                                  lx + max(0, len(line) - len(tag)),
-                                  line[len(line) - len(tag):], tag_attr)
+                self._safe_addstr(s, ly + 1 + i, lx, plain)
+            self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:
