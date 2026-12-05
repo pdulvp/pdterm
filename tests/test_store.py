@@ -46,6 +46,27 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.remove_workspace("prod")
 
+    def test_set_workspace_path(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        autre = os.path.join(self.dir, "autre")
+        os.makedirs(autre)
+        s.set_workspace_path("dev", autre)
+        self.assertEqual(s.get("dev")["path"], os.path.abspath(autre))
+        # Le chemin est normalisé comme à la création.
+        s.set_workspace_path("dev", os.path.join(autre, "..", "autre"))
+        self.assertEqual(s.get("dev")["path"], os.path.abspath(autre))
+
+    def test_set_workspace_path_refuse_inexistant_et_vide(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        with self.assertRaises(ValueError):
+            s.set_workspace_path("dev", os.path.join(self.dir, "inexistant"))
+        with self.assertRaises(ValueError):
+            s.set_workspace_path("dev", "")
+        with self.assertRaises(ValueError):
+            s.set_workspace_path("inconnu", self.dir)
+
     def test_agents_crud_and_persistence(self):
         s = self.store()
         s.add_workspace("dev", self.dir)

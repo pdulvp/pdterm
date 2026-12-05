@@ -425,7 +425,7 @@ class App:
         elif ch == "a":
             self._add_workspace()
         elif ch == "r":
-            self._rename_workspace()
+            self._edit_workspace()
         elif ch == "d":
             self._delete_workspace()
 
@@ -646,7 +646,7 @@ class App:
                     if self.focus == "agents":
                         self._edit_agent()
                     else:
-                        self._rename_workspace()
+                        self._edit_workspace()
                 elif action == "delete":
                     if self.focus == "agents":
                         self._delete_agent()
@@ -974,28 +974,62 @@ class App:
         self._sync_ws_cursor()
         self.focus = "agents"
 
-    def _rename_workspace(self):
+    def _edit_workspace(self):
+        """Formulaire des réglages de l'espace : nom et dossier.
+
+        Le dossier sert de dossier courant aux agents sans dossier
+        propre ; les sessions déjà lancées gardent leur dossier, seuls
+        les prochains lancements utilisent le nouveau.
+        """
         if self.selected_ws is None:
-            self._say("sélectionnez un espace de travail")
+            names = self.store.names()
+            if not names:
+                self._say("créez d'abord un espace de travail")
+                return
+            self.selected_ws = names[self.ws_cursor]
+        ws = self._ws()
+        old = self.selected_ws
+
+        def validate(vals):
+            name = vals[0][0].strip()
+            path = vals[1][0].strip()
+            if not name:
+                return ("le nom est requis", None)
+            if name != old and self.store.get(name):
+                return ("un espace nommé « %s » existe déjà" % name, None)
+            if not path:
+                return ("le dossier est requis", None)
+            existant = os.path.isdir(os.path.abspath(
+                os.path.expanduser(path)))
+            if not existant:
+                return ("dossier introuvable : %s" % path, None)
+            return (None, (name, path))
+
+        res = self._form("Réglages de l'espace « %s »" % old,
+                         ["Nom", "Dossier"],
+                         [old, ws.get("path") or ""], validate)
+        if res is None:
             return
-        new = self._prompt("Renommer l'espace « %s »" % self.selected_ws,
-                           initial=self.selected_ws)
-        if new is None or new == self.selected_ws:
-            return
-        old_sessions = {k: v for k, v in self.sessions.items()
-                        if k[0] == self.selected_ws}
-        prev = self.selected_ws
+        new, path = res
+        if new != old:
+            old_sessions = {k: v for k, v in self.sessions.items()
+                            if k[0] == old}
+            try:
+                self.store.rename_workspace(old, new)
+            except ValueError as e:
+                self._say(str(e))
+                return
+            for (w, a), sess in old_sessions.items():
+                del self.sessions[(w, a)]
+                self.sessions[(new, a)] = sess
+            for (w, a) in list(self.next_run):
+                if w == old:
+                    self.next_run[(new, a)] = self.next_run.pop((w, a))
         try:
-            self.store.rename_workspace(self.selected_ws, new)
+            self.store.set_workspace_path(new, path)
         except ValueError as e:
             self._say(str(e))
             return
-        for (w, a), sess in old_sessions.items():
-            del self.sessions[(w, a)]
-            self.sessions[(new, a)] = sess
-        for (w, a) in list(self.next_run):
-            if w == prev:
-                self.next_run[(new, a)] = self.next_run.pop((w, a))
         self.selected_ws = new
         self._sync_ws_cursor()
 
@@ -1206,17 +1240,17 @@ class App:
         finally:
             self._mouse_passthrough(True)
 
-    def _agent_form(self, title, values, original_name=None):
-        """Formulaire modal des réglages d'un agent, création comme édition.
+    def _form(self, title, labels, values, validate):
+        """Formulaire modal générique : champs, curseur, collage.
 
-        `values` donne les valeurs initiales (name, command, cwd, env).
-        Renvoie un dict validé {name, command, cwd, env} ou None si
-        annulé. Une erreur (champ requis, nom déjà pris, affectation
-        d'env invalide) s'affiche dans le formulaire sans le fermer.
+        `values` donne la valeur initiale de chaque champ. `validate`
+        reçoit les valeurs courantes (liste de listes d'un élément) et
+        renvoie un couple (erreur, résultat) : une erreur non nulle est
+        affichée et le formulaire reste ouvert, sinon le résultat est
+        renvoyé — None si l'utilisateur a annulé (Échap).
         """
         rows, cols = self.stdscr.getmaxyx()
-        labels = ["Nom", "Commande", "Dossier", "Env"]
-        vals = [[values.get(k, "")] for k in ("name", "command", "cwd", "env")]
+        vals = [[v] for v in values]
         labw = max(len(l) for l in labels)
         w = min(max(64, labw + 44), cols - 4)
         h = len(labels) + 7
@@ -1265,31 +1299,14 @@ class App:
                 pass
             win.refresh()
 
-        def validate():
-            """Vérifie les champs ; renseigne `error` ou renvoie le dict."""
+        def validate_now():
+            """Vérifie les champs ; renseigne `error` ou renvoie le résultat."""
             nonlocal error
-            name = vals[0][0].strip()
-            command = vals[1][0].strip()
-            cwd = vals[2][0].strip()
-            env, env_err = _parse_env(vals[3][0].strip())
-            if env_err:
-                error = env_err
+            err, res = validate(vals)
+            if err:
+                error = err
                 return None
-            if not command:
-                error = "la commande est requise"
-                return None
-            if not name:
-                if command.split():
-                    name = command.split()[0]
-                else:
-                    error = "le nom est requis"
-                    return None
-            for a in self._agents():
-                if a["name"] == name and name != original_name:
-                    error = "un agent nommé « %s » existe déjà" % name
-                    return None
-            return {"name": name, "command": command,
-                    "cwd": cwd or None, "env": env}
+            return res
 
         def backspace():
             p = pos[cur]
@@ -1318,7 +1335,7 @@ class App:
                     continue
                 if isinstance(ch, int):
                     if ch in (curses.KEY_ENTER, 10, 13):
-                        res = validate()
+                        res = validate_now()
                         if res is not None:
                             return res
                         continue
@@ -1349,7 +1366,7 @@ class App:
                 if ch in ("\r", "\n"):
                     # Entrée peut arriver en caractère de contrôle : mêmes
                     # effets que la touche KEY_ENTER ci-dessus.
-                    res = validate()
+                    res = validate_now()
                     if res is not None:
                         return res
                     continue
@@ -1371,6 +1388,40 @@ class App:
                 curses.curs_set(0)
             except curses.error:
                 pass
+
+    def _agent_form(self, title, values, original_name=None):
+        """Formulaire modal des réglages d'un agent, création comme édition.
+
+        `values` donne les valeurs initiales (name, command, cwd, env).
+        Renvoie un dict validé {name, command, cwd, env} ou None si
+        annulé. Une erreur (champ requis, nom déjà pris, affectation
+        d'env invalide) s'affiche dans le formulaire sans le fermer.
+        """
+        def validate(vals):
+            name = vals[0][0].strip()
+            command = vals[1][0].strip()
+            cwd = vals[2][0].strip()
+            env, env_err = _parse_env(vals[3][0].strip())
+            if env_err:
+                return (env_err, None)
+            if not command:
+                return ("la commande est requise", None)
+            if not name:
+                if command.split():
+                    name = command.split()[0]
+                else:
+                    return ("le nom est requis", None)
+            for a in self._agents():
+                if a["name"] == name and name != original_name:
+                    return ("un agent nommé « %s » existe déjà" % name, None)
+            return (None, {"name": name, "command": command,
+                           "cwd": cwd or None, "env": env})
+
+        return self._form(
+            title, ["Nom", "Commande", "Dossier", "Env"],
+            [values.get(k, "")
+             for k in ("name", "command", "cwd", "env")],
+            validate)
 
     def _mouse_passthrough(self, enabled):
         """Rend la souris au terminal hôte, ou la reprend.

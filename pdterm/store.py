@@ -167,6 +167,24 @@ class Store:
         ws["name"] = new
         self._save()
 
+    def set_workspace_path(self, name, path):
+        """Change le dossier d'un espace, avec les contrôles de création.
+
+        Le chemin est développé (~, variables via le shell non gérées ici,
+        absolu) et doit exister : les agents sans dossier propre y sont
+        lancés.
+        """
+        if not path:
+            raise ValueError("le chemin du workspace est vide")
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path):
+            raise ValueError("dossier introuvable : %s" % path)
+        ws = self.get(name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % name)
+        ws["path"] = path
+        self._save()
+
     def move_workspace(self, name, delta):
         """Déplace un workspace de delta positions (négatif = vers le haut)."""
         ws = self.get(name)
