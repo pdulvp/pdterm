@@ -186,11 +186,15 @@ class App:
     def _layout(self):
         rows, cols = self.stdscr.getmaxyx()
         left = min(LEFT_WIDTH, max(16, cols // 4))
+        # Colonne de séparation entre les panneaux et le terminal, si la
+        # place le permet.
+        sep = 1 if cols > left + 20 else 0
         h_top = max(3, (rows - 1) // 2)
         return {
             "rows": rows, "cols": cols,
-            "ws": (0, 0, left, h_top),
-            "ag": (h_top, 0, left, rows - 1 - h_top),
+            "ws": (0, 0, left - sep, h_top),
+            "ag": (h_top, 0, left - sep, rows - 1 - h_top),
+            "sep": (left - sep, rows - 1) if sep else None,
             "term": (0, left, cols - left, rows - 1),
             "status": (rows - 1, 0, cols, 1),
         }
@@ -1011,6 +1015,7 @@ class App:
                          bottom_buttons=[("Démarrer", "start"),
                                          ("Arrêter", "stop")])
         self._draw_terminal(lay["term"])
+        self._draw_separator(lay)
         self._draw_status(lay)
         s.refresh()
 
@@ -1195,6 +1200,15 @@ class App:
 
     def _ui_attr(self, bold=False):
         return self._attr(self.UI_FG, self.UI_BG, vt.BOLD if bold else 0)
+
+    def _draw_separator(self, lay):
+        """Filet vertical entre les panneaux de gauche et le terminal."""
+        sep = lay.get("sep")
+        if sep is None:
+            return
+        x, bottom = sep
+        for y in range(bottom):
+            self._safe_addstr(self.stdscr, y, x, "│", curses.A_DIM)
 
     def _draw_status(self, lay):
         s = self.stdscr
