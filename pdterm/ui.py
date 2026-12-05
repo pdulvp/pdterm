@@ -16,7 +16,8 @@ import re
 import time
 
 from . import vt
-from .session import Session, launch_log_dir, list_launches, read_launch_tail
+from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
+                      list_launches, read_launch_tail)
 
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
@@ -1462,12 +1463,28 @@ class App:
                               "(aucun lancement enregistré)", curses.A_DIM)
         for i, name in enumerate(launches[:lh - 1]):
             mark = "\u203a" if name == self.launch_sel else " "
-            line = (" %s %s " % (mark, self._launch_label(name)))
+            label = self._launch_label(name)
+            # Étiquette du code de sortie : OK (vert), KO (rouge),
+            # ? (gris) si inconnu — pdterm interrompu pendant la session.
+            code = launch_exit_code(self.selected_ws, self.selected_agent,
+                                    name)
+            if code is None:
+                tag, tag_attr = "?", curses.A_DIM
+            elif code == 0:
+                tag, tag_attr = "OK", self._attr(2, None, vt.BOLD)
+            else:
+                tag, tag_attr = "KO", self._attr(1, None, vt.BOLD)
+            line = " %s %s " % (mark, label)
+            pad = max(0, lw - len(line) - len(tag) - 1)
+            line = line + " " * pad + tag
             line = line[:lw].ljust(lw)
             if name == self.launch_sel:
                 self._safe_addstr(s, ly + 1 + i, lx, line, self._ui_attr())
             else:
-                self._safe_addstr(s, ly + 1 + i, lx, line)
+                self._safe_addstr(s, ly + 1 + i, lx, line[:len(line) - len(tag)])
+                self._safe_addstr(s, ly + 1 + i,
+                                  lx + max(0, len(line) - len(tag)),
+                                  line[len(line) - len(tag):], tag_attr)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:

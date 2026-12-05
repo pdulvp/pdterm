@@ -46,17 +46,37 @@ def launch_log_dir(ws_name, agent_name):
 
 
 def _prune_logs(directory, keep=KEEP_LAUNCHES):
-    """Ne garde que les `keep` journaux les plus récents du dossier."""
+    """Ne garde que les `keep` journaux les plus récents du dossier.
+
+    Les fichiers compagnons « .exit » (code de sortie) suivent leur
+    journal.
+    """
     try:
         logs = sorted(f for f in os.listdir(directory)
                       if f.endswith(".log"))
     except OSError:
         return
     for name in logs[:max(0, len(logs) - keep)]:
-        try:
-            os.unlink(os.path.join(directory, name))
-        except OSError:
-            pass
+        for suffix in ("", ".exit"):
+            try:
+                os.unlink(os.path.join(directory, name + suffix))
+            except OSError:
+                pass
+
+
+def launch_exit_code(ws_name, agent_name, filename):
+    """Code de sortie d'un lancement, ou None s'il est inconnu.
+
+    Écrit par le fil surveillant le processus dans un fichier
+    compagnon « <journal>.exit ».
+    """
+    path = os.path.join(launch_log_dir(ws_name, agent_name),
+                        filename + ".exit")
+    try:
+        with open(path, "r", encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def list_launches(ws_name, agent_name, keep=KEEP_LAUNCHES):
@@ -311,6 +331,15 @@ class Session:
         code = self.proc.wait()
         self.state = "exited"
         self.exit_code = code
+        # Code de sortie en fichier compagnon du journal : la liste des
+        # lancements l'affiche (OK / KO) même après redémarrage.
+        if self.log_path:
+            try:
+                with open(self.log_path + ".exit", "w",
+                          encoding="ascii") as f:
+                    f.write("%d\n" % code)
+            except OSError:
+                pass
 
     # -- écriture, redimensionnement, arrêt ---------------------------------------
 

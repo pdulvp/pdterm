@@ -8,8 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from pdterm.session import (Session, _prune_logs, launch_log_dir,  # noqa: E402
-                            list_launches, read_launch_tail)
+from pdterm.session import (Session, _prune_logs, launch_exit_code,  # noqa: E402
+                            launch_log_dir, list_launches, read_launch_tail)
 
 
 def wait_for(predicate, timeout=5.0):
@@ -193,6 +193,9 @@ class SessionTest(unittest.TestCase):
         self.assertIn("erreur", text)
         self.assertFalse(os.path.exists(os.path.join(log_dir,
                                                      logs[0] + ".part")))
+        # Code de sortie en fichier compagnon : 0 ici, donc OK.
+        self.assertEqual(launch_exit_code("ws", "test", logs[0]), 0)
+        self.assertIsNone(launch_exit_code("ws", "test", "inexistant.log"))
 
     def test_purge_des_anciens_journaux(self):
         log_dir = os.path.join(self.dir, "logs")
@@ -201,11 +204,15 @@ class SessionTest(unittest.TestCase):
             with open(os.path.join(log_dir, "20260101-0000%02d-1.log" % i),
                       "w") as f:
                 f.write("x")
+            if i < 2:  # compagnons sur les journaux appelés à disparaître
+                with open(os.path.join(log_dir,
+                                       "20260101-0000%02d-1.log.exit" % i),
+                          "w") as f:
+                    f.write("0\n")
         _prune_logs(log_dir)
-        restants = sorted(f for f in os.listdir(log_dir)
-                          if f.endswith(".log"))
-        self.assertEqual(len(restants), 10)
-        self.assertEqual(restants[0], "20260101-000002-1.log")
+        restants = sorted(f for f in os.listdir(log_dir))
+        self.assertEqual(restants,
+                         ["20260101-0000%02d-1.log" % i for i in range(2, 12)])
 
 
 if __name__ == "__main__":
