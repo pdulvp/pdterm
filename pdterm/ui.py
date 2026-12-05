@@ -11,6 +11,7 @@ la molette (historique ou application), la sélection et le collage.
 """
 
 import curses
+import os
 
 from . import vt
 from .session import Session
@@ -72,6 +73,20 @@ def _to_palette(idx, n):
     best = min(range(len(base)),
                key=lambda i: sum((rgb[k] - base[i][k]) ** 2 for k in range(3)))
     return best
+
+
+def _parse_env(text):
+    """Analyse des affectations « VAR=valeur » séparées par des espaces.
+
+    Renvoie (dict, None) — dict vide ramené à None — ou (None, erreur).
+    """
+    env = {}
+    for tok in text.split():
+        key, sep, value = tok.partition("=")
+        if not sep or not key:
+            return None, "env : affectation invalide « %s »" % tok
+        env[key] = value
+    return (env or None), None
 
 
 class App:
@@ -303,7 +318,7 @@ class App:
         elif ch == "n":
             self._add_agent()
         elif ch == "r":
-            self._rename_agent()
+            self._edit_agent()
         elif ch == "d":
             self._delete_agent()
         elif ch == "s":
@@ -430,7 +445,7 @@ class App:
                     self._add_workspace()
                 elif action == "rename":
                     if self.focus == "agents":
-                        self._rename_agent()
+                        self._edit_agent()
                     else:
                         self._rename_workspace()
                 elif action == "delete":
@@ -585,7 +600,10 @@ class App:
         try:
             self.sessions[key] = Session(ws["name"], ws["path"],
                                          agent["name"], agent["command"],
-                                         cols=w, rows=h)
+                                         cols=w, rows=h,
+                                         cwd=os.path.expanduser(
+                                             agent.get("cwd") or ""),
+                                         extra_env=agent.get("env"))
         except OSError as e:
             self._say("démarrage impossible : %s" % e)
             return
@@ -681,43 +699,61 @@ class App:
                 self._say("créez d'abord un espace de travail")
                 return
             self.selected_ws = names[self.ws_cursor]
-        command = self._prompt(
-            "Nouvel agent — commande",
-            hint="exemples : opencode, vibe, claude, bash — ou toute "
-                 "ligne de commande")
-        if command is None:
-            return
-        default_name = command.split()[0] if command.split() else "agent"
-        name = self._prompt("Nouvel agent — nom", initial=default_name)
-        if name is None:
+        res = self._agent_form("Nouvel agent", {})
+        if res is None:
             return
         try:
-            self.store.add_agent(self.selected_ws, name, command)
+            self.store.add_agent(self.selected_ws, res["name"],
+                                 res["command"], res["cwd"], res["env"])
         except ValueError as e:
             self._say(str(e))
             return
         self.agent_cursor = len(self._agents()) - 1
-        self.selected_agent = name
+        self.selected_agent = res["name"]
         self._sync_ws_cursor()
         self.focus = "agents"
 
-    def _rename_agent(self):
+    def _edit_agent(self):
+        """Formulaire des réglages de l'agent sélectionné."""
         if self.selected_agent is None:
             self._say("sélectionnez un agent")
             return
-        new = self._prompt("Renommer l'agent « %s »" % self.selected_agent,
-                           initial=self.selected_agent)
-        if new is None or new == self.selected_agent:
+        agent = None
+        for a in self._agents():
+            if a["name"] == self.selected_agent:
+                agent = a
+                break
+        if agent is None:
             return
+        saved_env = agent.get("env") or {}
+        env_text = " ".join("%s=%s" % (k, v)
+                            for k, v in sorted(saved_env.items()))
+        res = self._agent_form(
+            "Réglages de l'agent « %s »" % self.selected_agent,
+            {"name": agent["name"], "command": agent["command"],
+             "cwd": agent.get("cwd") or "", "env": env_text},
+            original_name=agent["name"])
+        if res is None:
+            return
+        old = self.selected_agent
         try:
-            self.store.rename_agent(self.selected_ws, self.selected_agent, new)
+            self.store.update_agent(self.selected_ws, old, res["name"],
+                                    res["command"], res["cwd"], res["env"])
         except ValueError as e:
             self._say(str(e))
             return
-        old = (self.selected_ws, self.selected_agent)
-        if old in self.sessions:
-            self.sessions[(self.selected_ws, new)] = self.sessions.pop(old)
-        self.selected_agent = new
+        key = (self.selected_ws, old)
+        if old != res["name"] and key in self.sessions:
+            self.sessions[(self.selected_ws, res["name"])] = \
+                self.sessions.pop(key)
+        self.selected_agent = res["name"]
+        self.agent_cursor = [a["name"] for a in self._agents()].index(res["name"])
+        sess = self._current_session()
+        if sess is not None and sess.is_running():
+            self._say("réglages enregistrés — appliqués au prochain "
+                      "démarrage")
+        else:
+            self._say("réglages enregistrés")
 
     def _delete_agent(self):
         if self.selected_agent is None:
@@ -815,6 +851,140 @@ class App:
                 return False
             elif ch == curses.KEY_RESIZE:
                 return self._confirm(question)
+
+    def _agent_form(self, title, values, original_name=None):
+        """Formulaire modal des réglages d'un agent, création comme édition.
+
+        `values` donne les valeurs initiales (name, command, cwd, env).
+        Renvoie un dict validé {name, command, cwd, env} ou None si
+        annulé. Une erreur (champ requis, nom déjà pris, affectation
+        d'env invalide) s'affiche dans le formulaire sans le fermer.
+        """
+        rows, cols = self.stdscr.getmaxyx()
+        labels = ["Nom", "Commande", "Dossier", "Env"]
+        vals = [[values.get(k, "")] for k in ("name", "command", "cwd", "env")]
+        labw = max(len(l) for l in labels)
+        w = min(max(64, labw + 44), cols - 4)
+        h = len(labels) + 7
+        y = (rows - h) // 2
+        x = (cols - w) // 2
+        win = curses.newwin(h, w, y, x)
+        win.keypad(True)
+        cur = 0                  # champ actif
+        pos = [0] * len(labels)  # curseur dans chaque champ
+        error = ""
+        prefix = labw + 5        # « Nom      : »
+        visw = max(4, w - prefix - 4)
+
+        def render():
+            win.erase()
+            win.border()
+            self._safe_addstr(win, 1, 2, title[:w - 4], curses.A_BOLD)
+            for i, label in enumerate(labels):
+                self._safe_addstr(win, 2 + i, 2,
+                                  ("%-*s : " % (labw, label)),
+                                  curses.A_BOLD if i == cur else 0)
+                val = vals[i][0]
+                off = max(0, min(pos[i] - visw + 1, max(0, len(val) - visw)))
+                self._safe_addstr(win, 2 + i, 2 + prefix, val[off:off + visw])
+                win.move(2 + i, 2 + prefix + (pos[i] - off))
+            if error:
+                self._safe_addstr(win, h - 3, 2, error[:w - 4], curses.A_BOLD)
+            self._safe_addstr(win, h - 2, 2,
+                              "Entrée : valider — Échap : annuler — "
+                              "Tab : champ suivant", curses.A_DIM)
+            win.refresh()
+
+        def validate():
+            """Vérifie les champs ; renseigne `error` ou renvoie le dict."""
+            nonlocal error
+            name = vals[0][0].strip()
+            command = vals[1][0].strip()
+            cwd = vals[2][0].strip()
+            env, env_err = _parse_env(vals[3][0].strip())
+            if env_err:
+                error = env_err
+                return None
+            if not command:
+                error = "la commande est requise"
+                return None
+            if not name:
+                if command.split():
+                    name = command.split()[0]
+                else:
+                    error = "le nom est requis"
+                    return None
+            for a in self._agents():
+                if a["name"] == name and name != original_name:
+                    error = "un agent nommé « %s » existe déjà" % name
+                    return None
+            return {"name": name, "command": command,
+                    "cwd": cwd or None, "env": env}
+
+        def backspace():
+            p = pos[cur]
+            if p > 0:
+                v = vals[cur][0]
+                vals[cur][0] = v[:p - 1] + v[p:]
+                pos[cur] = p - 1
+
+        while True:
+            render()
+            ch = self._next_key(win)
+            if ch is None:
+                continue
+            if isinstance(ch, int):
+                if ch in (curses.KEY_ENTER, 10, 13):
+                    res = validate()
+                    if res is not None:
+                        return res
+                    continue
+                if ch in (curses.KEY_DOWN, curses.KEY_BTAB):
+                    cur = (cur + 1) % len(labels)
+                    pos[cur] = min(pos[cur], len(vals[cur][0]))
+                elif ch == curses.KEY_UP:
+                    cur = (cur - 1) % len(labels)
+                    pos[cur] = min(pos[cur], len(vals[cur][0]))
+                elif ch == curses.KEY_LEFT:
+                    pos[cur] = max(0, pos[cur] - 1)
+                elif ch == curses.KEY_RIGHT:
+                    pos[cur] = min(len(vals[cur][0]), pos[cur] + 1)
+                elif ch == curses.KEY_HOME:
+                    pos[cur] = 0
+                elif ch == curses.KEY_END:
+                    pos[cur] = len(vals[cur][0])
+                elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                    backspace()
+                    error = ""
+                elif ch == curses.KEY_DC:
+                    p = pos[cur]
+                    v = vals[cur][0]
+                    vals[cur][0] = v[:p] + v[p + 1:]
+                continue
+            if ch == "\x1b":
+                return None
+            if ch in ("\r", "\n"):
+                # Entrée peut arriver en caractère de contrôle : mêmes
+                # effets que la touche KEY_ENTER ci-dessus.
+                res = validate()
+                if res is not None:
+                    return res
+                continue
+            if ch in ("\x7f", "\b"):
+                backspace()
+                error = ""
+                continue
+            if ch == "\t":
+                cur = (cur + 1) % len(labels)
+                pos[cur] = min(pos[cur], len(vals[cur][0]))
+                error = ""
+                continue
+            if len(ch) == 1 and (32 <= ord(ch) < 127 or ord(ch) > 160):
+                v = vals[cur][0]
+                p = pos[cur]
+                vals[cur][0] = v[:p] + ch + v[p:]
+                pos[cur] = p + 1
+                error = ""
 
     def _safe_addstr(self, win_or_scr, y, x, text, attr=0):
         try:
@@ -1032,7 +1202,7 @@ class App:
         self._buttons = []
         buttons = [
             ("a", "espace", "ws"),
-            ("r", "renommer", "rename"),
+            ("r", "réglages", "rename"),
             ("d", "supprimer", "delete"),
             ("n", "agent", "agent"),
             ("s", "start/stop", "start"),

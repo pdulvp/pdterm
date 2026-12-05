@@ -45,6 +45,19 @@ class SessionTest(unittest.TestCase):
         finally:
             s.kill()
 
+    def test_cwd_and_extra_env(self):
+        other = tempfile.mkdtemp()
+        s = Session("monws", self.dir, "agent1",
+                    "echo $PDTERM_TEST_VAR ; pwd", cols=60, rows=10,
+                    cwd=other, extra_env={"PDTERM_TEST_VAR": "vrai"})
+        def text():
+            return "".join(c[0] for row in s.emulator.grid for c in row)
+        try:
+            self.assertTrue(wait_for(
+                lambda: "vrai" in text() and other in text(), 5.0))
+        finally:
+            s.kill()
+
     def test_terminal_type(self):
         s = Session("ws", self.dir, "t", "echo $TERM", cols=40, rows=10)
         try:

@@ -23,15 +23,15 @@ python3 -m pdterm --config /chemin/vers/config.json
 ## Interface
 
 ```
-┌──────────────┬──────────────────────────────────────┐
-│ Espaces      │                                      │
-│ (haut)       │        terminal de l'agent           │
-├──────────────┤        affiché                       │
-│ Agents       │                                      │
-│ (bas)        │                                      │
-├──────────────┴──────────────────────────────────────┤
-│ [A]espace [R]enommer [D]élier [N]agent [S]tart [Q]  │
-└─────────────────────────────────────────────────────┘
+┌──────────────┬────────────────────────────────────────┐
+│ Espaces      │                                        │
+│ (haut)       │        terminal de l'agent             │
+├──────────────┤        affiché                         │
+│ Agents       │                                        │
+│ (bas)        │                                        │
+├──────────────┴────────────────────────────────────────┤
+│ [A]espace [R]églages [D]supprimer [N]agent [S]tart [Q] │
+└────────────────────────────────────────────────────────┘
 ```
 
 - **Tab** fait tourner le focus : espaces → agents → terminal ;
@@ -50,10 +50,18 @@ python3 -m pdterm --config /chemin/vers/config.json
   sélectionne immédiatement le workspace pointé.
 - Dans les listes : flèches pour naviguer, **Entrée** pour afficher,
   `a` ajouter, `r` renommer, `d` supprimer ; dans les agents, `n`
-  nouvel agent, `s` démarrer/arrêter.
+  nouvel agent, `r` réglages, `s` démarrer/arrêter.
+- **Formulaire d'agent** : la création (`n`, bouton `+New`) et l'édition
+  (`r`, bouton `[R]églages`) ouvrent le même dialogue présentant tous
+  les réglages d'un coup : **Nom** (vide = dérivé de la commande),
+  **Commande**, **Dossier** (vide = dossier de l'espace de travail) et
+  **Env** (affectations `VAR=valeur` séparées par des espaces). Haut/Bas
+  ou Tab changent de champ, Entrée valide, Échap annule ; une erreur
+  s'affiche dans le formulaire sans le fermer. Si l'agent tourne, les
+  réglages s'appliquent au prochain démarrage.
 - **Boutons cliquables** : `+New` à droite du titre de chaque panneau
-  (Espaces et Agents) ouvre la même invite de création que les touches
-  `a` et `n` ; les boutons `[Démarrer]` et `[Arrêter]` en bas du panneau
+  (Espaces et Agents) ouvre la même création que les touches `a` et
+  `n` ; les boutons `[Démarrer]` et `[Arrêter]` en bas du panneau
   Agents lancent et stoppent l'agent sélectionné.
 - **Ctrl+C et Ctrl+Z ne quittent jamais l'application.** Ils sont
   transmis au PTY uniquement quand le terminal a le focus — sinon ils
@@ -77,7 +85,8 @@ Chaque agent est lancé avec :
 - `PDTERM_WORKSPACE_NAME` — nom de l'espace de travail ;
 - `PDTERM_WORKSPACE_PATH` — chemin du dossier ;
 - `PDTERM_AGENT_NAME` — nom de l'agent ;
-- `TERM=xterm-256color`, `COLORTERM=truecolor`.
+- `TERM=xterm-256color`, `COLORTERM=truecolor` ;
+- les affectations saisies dans le champ **Env** du formulaire d'agent.
 
 ## Organisation du code
 

@@ -66,6 +66,31 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.add_agent("dev", "vibe", "opencode")
 
+    def test_agent_cwd_env_and_update(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        s.add_agent("dev", "vibe", "vibe", cwd="/tmp", env={"FOO": "bar"})
+        s.update_agent("dev", "vibe", "opencode", "opencode",
+                       cwd=None, env={"A": "1", "B": "2"})
+        s2 = self.store()
+        agents = s2.get("dev")["agents"]
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(agents[0]["name"], "opencode")
+        self.assertEqual(agents[0]["command"], "opencode")
+        self.assertIsNone(agents[0]["cwd"])
+        self.assertEqual(agents[0]["env"], {"A": "1", "B": "2"})
+
+    def test_update_agent_rejects_duplicates(self):
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        s.add_agent("dev", "vibe", "vibe")
+        s.add_agent("dev", "shell", "bash")
+        with self.assertRaises(ValueError):
+            s.update_agent("dev", "shell", "vibe", "bash")
+        # se renommer soi-même est autorisé
+        s.update_agent("dev", "shell", "shell", "zsh")
+        self.assertEqual(s.get("dev")["agents"][1]["command"], "zsh")
+
     def test_corrupt_file_is_set_aside(self):
         with open(self.path, "w") as f:
             f.write("{pas du json")

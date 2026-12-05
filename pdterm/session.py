@@ -31,7 +31,7 @@ class Session:
     """
 
     def __init__(self, workspace_name, workspace_path, agent_name, command,
-                 cols=80, rows=24):
+                 cols=80, rows=24, cwd=None, extra_env=None):
         self.workspace_name = workspace_name
         self.workspace_path = workspace_path
         self.agent_name = agent_name
@@ -50,10 +50,12 @@ class Session:
             "PDTERM_WORKSPACE_PATH": workspace_path,
             "PDTERM_AGENT_NAME": agent_name,
         })
+        if extra_env:
+            env.update(extra_env)
         self.proc = subprocess.Popen(
             command,
             shell=True,
-            cwd=workspace_path,
+            cwd=cwd or workspace_path,
             stdin=slave_fd,
             stdout=slave_fd,
             stderr=slave_fd,

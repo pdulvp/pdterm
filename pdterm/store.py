@@ -57,7 +57,12 @@ class Store:
                 agents = []
                 for a in ws.get("agents", []):
                     if isinstance(a, dict) and a.get("name") and a.get("command"):
-                        agents.append({"name": a["name"], "command": a["command"]})
+                        agents.append({
+                            "name": a["name"],
+                            "command": a["command"],
+                            "cwd": a.get("cwd") or None,
+                            "env": a.get("env") or None,
+                        })
                 self.workspaces.append(
                     {"name": name, "path": path, "agents": agents}
                 )
@@ -119,7 +124,7 @@ class Store:
 
     # -- agents ---------------------------------------------------------------
 
-    def add_agent(self, ws_name, agent_name, command):
+    def add_agent(self, ws_name, agent_name, command, cwd=None, env=None):
         ws = self.get(ws_name)
         if ws is None:
             raise ValueError("workspace inconnu : %s" % ws_name)
@@ -130,8 +135,36 @@ class Store:
         for a in ws["agents"]:
             if a["name"] == agent_name:
                 raise ValueError("un agent nommé « %s » existe déjà" % agent_name)
-        ws["agents"].append({"name": agent_name, "command": command})
+        ws["agents"].append({
+            "name": agent_name,
+            "command": command,
+            "cwd": cwd or None,
+            "env": env or None,
+        })
         self._save()
+
+    def update_agent(self, ws_name, old_name, new_name, command,
+                     cwd=None, env=None):
+        """Modifie nom, commande, dossier et env d'un agent existant."""
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        if not new_name:
+            raise ValueError("le nom de l'agent est vide")
+        if not command:
+            raise ValueError("la commande de l'agent est vide")
+        for a in ws["agents"]:
+            if a["name"] == new_name and new_name != old_name:
+                raise ValueError("un agent nommé « %s » existe déjà" % new_name)
+        for a in ws["agents"]:
+            if a["name"] == old_name:
+                a["name"] = new_name
+                a["command"] = command
+                a["cwd"] = cwd or None
+                a["env"] = env or None
+                self._save()
+                return
+        raise ValueError("agent inconnu : %s" % old_name)
 
     def remove_agent(self, ws_name, agent_name):
         ws = self.get(ws_name)
