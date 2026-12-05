@@ -248,6 +248,28 @@ class VtTest(unittest.TestCase):
         t.feed(b"\x1b[3;10H")
         self.assertEqual((t.x, t.y), (9, 2))
 
+    def test_resize_wider_and_taller_then_erase(self):
+        """Écran plus large ET plus haut : lignes ajoutées à la bonne
+        largeur, l'effacement plein écran du redraw (CSI 2J) ne doit pas
+        lever d'IndexError."""
+        t = self.term(cols=20, rows=4)
+        t.feed(b"abc")
+        t.resize(30, 8)
+        for row in t.grid:
+            self.assertEqual(len(row), 30)
+        t.feed(b"\x1b[2J")          # ne doit pas lever
+        self.assertEqual(self.text_at(t, 0), "")
+
+    def test_cell_beyond_short_scrollback_row(self):
+        """Historique à l'ancienne largeur : cellule au-delà = vide."""
+        t = self.term(cols=10, rows=3)
+        for _ in range(6):          # fait défiler, remplit l'historique
+            t.feed(b"line\r\n")
+        self.assertTrue(t.scrollback)
+        t.resize(20, 3)
+        # x=15 : au-delà des anciennes lignes d'historique (10 cols).
+        self.assertEqual(t.cell(15, 0), (" ", None, None, 0, False))
+
 
 if __name__ == "__main__":
     unittest.main()

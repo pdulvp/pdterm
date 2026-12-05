@@ -1110,7 +1110,9 @@ class App:
                 row = lines[idx]
                 yfb = total - 1 - idx
                 for px in range(min(tw, emu.cols)):
-                    cell = row[px]
+                    # Les lignes d'historique gardent leur ancienne
+                    # largeur : au-delà, dessiner du vide.
+                    cell = row[px] if px < len(row) else vt.BLANK_CELL
                     if cell[4]:
                         continue
                     ch, fg, bg, attrs, _ = cell

@@ -114,6 +114,12 @@ class Session:
         self._cpu_prev = None
         self._cpu_busy = False
         self._lock = threading.Lock()
+        # Arrêt du lecteur : demandé par kill(), le thread lecteur ferme
+        # lui-même le maître en sortant — fermer le fd avant sa mort
+        # laisserait un select résiduel consommer les données d'une
+        # session suivante qui aurait reçu le même numéro de fd.
+        self._stop = threading.Event()
+        self._master_closed = False
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
         self._watcher = threading.Thread(target=self._wait, daemon=True)
@@ -145,6 +151,8 @@ class Session:
     def _pump(self):
         """Lit le PTY en boucle et nourrit l'émulateur."""
         while True:
+            if self._stop.is_set():
+                break
             try:
                 ready, _, _ = select.select([self.master_fd], [], [], 0.5)
                 if not ready:
@@ -171,6 +179,16 @@ class Session:
                         break
                     self.last_output = time.monotonic()
                     self.emulator.feed(data)
+            except OSError:
+                pass
+        self._close_master()
+
+    def _close_master(self):
+        """Ferme le maître, une seule fois, depuis le seul utilisateur."""
+        if not self._master_closed:
+            self._master_closed = True
+            try:
+                os.close(self.master_fd)
             except OSError:
                 pass
 
@@ -216,16 +234,21 @@ class Session:
             pass
 
     def kill(self):
-        """Termine l'agent : SIGHUP au processus, comme une fermeture de tty."""
+        """Termine l'agent : SIGHUP au processus, comme une fermeture de tty.
+
+        Le maître n'est pas fermé ici : le thread lecteur le fait en
+        sortant, après un join bref — sinon un select résiduel sur le fd
+        (peut-être réutilisé par la session suivante) volerait les
+        données du nouvel agent.
+        """
         if self.proc.poll() is None:
             try:
                 os.kill(self.proc.pid, signal.SIGHUP)
             except OSError:
                 pass
-        try:
-            os.close(self.master_fd)
-        except OSError:
-            pass
+        self._stop.set()
+        self._reader.join(timeout=2.0)
+        self._close_master()
 
     # -- état pour l'interface ------------------------------------------------------
 

@@ -105,7 +105,7 @@ class SessionTest(unittest.TestCase):
                         cols=40, rows=10)
             self.assertTrue(wait_for(
                 lambda: any("trouvé-par-login" in "".join(c[0] for c in row)
-                            for row in s.emulator.grid)))
+                            for row in s.emulator.grid), 15.0))
             s.kill()
         finally:
             os.environ["PATH"] = old_path

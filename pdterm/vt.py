@@ -841,8 +841,10 @@ class Terminal:
             if rows < len(buf):
                 del buf[rows:]
             else:
+                # Nouvelles lignes à la NOUVELLE largeur : self.cols n'est
+                # pas encore mis à jour, _blank_row() serait trop court.
                 while len(buf) < rows:
-                    buf.append(self._blank_row())
+                    buf.append([BLANK_CELL for _ in range(cols)])
         self.cols = cols
         self.rows = rows
         self.x = min(self.x, cols - 1)
@@ -874,7 +876,10 @@ class Terminal:
         lines = self.visible_lines(offset)
         if y < 0 or y >= len(lines) or x < 0 or x >= self.cols:
             return BLANK_CELL
-        return lines[y][x]
+        line = lines[y]
+        # Les lignes d'historique gardent leur ancienne largeur : au-delà,
+        # c'est du vide.
+        return line[x] if x < len(line) else BLANK_CELL
 
     def row_text(self, y, offset=0):
         """Texte de la ligne y (sans les cellules de continuation)."""
