@@ -17,6 +17,7 @@ import sys
 import time
 
 from . import vt
+from .notify import NotificationHub, start_notify_server  # noqa: E402
 from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
                       list_launches, read_launch_tail)
 
@@ -181,6 +182,9 @@ class App:
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
         self.launch_sel = None      # lancement affiché dans l'historique
+        self.notifications = NotificationHub()
+        self.notify_server = None
+        self.notify_port = None
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -212,6 +216,8 @@ class App:
         try:
             self._loop()
         finally:
+            if self.notify_server is not None:
+                self.notify_server.shutdown()
             try:
                 os.write(sys.stdout.fileno(), b"\x1b[?2004l")
             except OSError:
@@ -221,6 +227,10 @@ class App:
         s = self.stdscr
         if not self.store.names():
             self._add_workspace(initial=True)
+        # Écoute des notifications d'agents : sans port libre, la
+        # fonctionnalité est simplement absente, le reste marche.
+        self.notify_server, self.notify_port = start_notify_server(
+            self.notifications)
         s.timeout(80)
         while self.running:
             self._check_schedules()
@@ -705,10 +715,17 @@ class App:
                     s.write(emu.paste(self.clipboard))
 
     def _click_history(self, mx, my):
-        """Clic dans la vue d'historique : choisir le lancement à lire."""
+        """Clic dans la vue d'historique : choisir le lancement à lire.
+
+        Un clic dans le panneau des notifications ne fait rien pour
+        l'instant — la notification n'y est pas interactive.
+        """
         lay = self._layout()
-        lst, _ = self._history_rects(lay["term"])
-        ly, lx, lw, lh = lst
+        lstr, nstr, _ = self._history_panels(lay["term"])
+        ny, nx, nw, nh = nstr
+        if nx <= mx < nx + nw and ny <= my < ny + nh:
+            return
+        ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
             launches = list_launches(self.selected_ws or "",
                                      self.selected_agent or "")
@@ -803,13 +820,22 @@ class App:
             old.kill()
             del self.sessions[key]
         w, h = self._term_size()
+        # Le port effectif de notification est exporté aux agents (une
+        # variable d'environnement posée dans les réglages a priorité).
+        notify_env = {}
+        if self.notify_port is not None:
+            notify_env["PDTERM_NOTIFY_PORT"] = str(self.notify_port)
+            notify_env["PDTERM_NOTIFY_URL"] = ("http://localhost:%d/"
+                                               % self.notify_port)
+        env = dict(notify_env)
+        env.update(agent.get("env") or {})
         try:
             self.sessions[key] = Session(ws["name"], ws["path"],
                                          agent["name"], agent["command"],
                                          cols=w, rows=h,
                                          cwd=os.path.expanduser(
                                              agent.get("cwd") or ""),
-                                         extra_env=agent.get("env"),
+                                         extra_env=env,
                                          log_dir=launch_log_dir(
                                              ws["name"], agent["name"]))
         except OSError as e:
@@ -1637,6 +1663,15 @@ class App:
         h1 = min(13, max(3, th // 3))
         return (ty, tx, tw, h1), (ty + h1, tx, tw, th - h1)
 
+    def _history_panels(self, rect):
+        """Trois panneaux : lancements à gauche, notifications à droite
+        en haut, journal en bas sur toute la largeur."""
+        (ly, lx, lw, lh), logr = self._history_rects(rect)
+        wl = lw // 2
+        return ((ly, lx, wl, lh),
+                (ly, lx + wl, lw - wl, lh),
+                logr)
+
     def _draw_history(self, rect):
         """Vue d'un agent arrêté : derniers lancements et journal."""
         s = self.stdscr
@@ -1658,7 +1693,9 @@ class App:
             self.launch_sel = launches[0]
         if not launches:
             self.launch_sel = None
-        # Panneau du haut : les 10 derniers lancements.
+        lstr, nstr, logr = self._history_panels(rect)
+        ly, lx, lw, lh = lstr
+        # Panneau du haut gauche : les 10 derniers lancements.
         orange = self._ui_orange_attr()
         title = " LANCEMENTS "
         self._safe_addstr(s, ly, lx, title, orange)
@@ -1693,6 +1730,8 @@ class App:
             else:
                 self._safe_addstr(s, ly + 1 + i, lx, plain)
                 self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
+        # Panneau du haut droit : les notifications de l'agent.
+        self._draw_notifications(nstr)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:
@@ -1714,6 +1753,32 @@ class App:
         lines = text.split("\n")[-(jh - 1):] if text else []
         for i, line in enumerate(lines):
             self._safe_addstr(s, jy + 1 + i, jx + 1, line[:jw - 2])
+
+    def _draw_notifications(self, rect):
+        """Panneau des notifications reçues de l'agent sélectionné.
+
+        Chaque ligne porte la date de réception, le statut (10
+        caractères au plus) et le message, tronqué à la largeur. Un clic
+        ne fait encore rien : la ligne n'est pas cliquable.
+        """
+        s = self.stdscr
+        y, x, w, h = rect
+        orange = self._ui_orange_attr()
+        title = " NOTIFICATIONS "
+        self._safe_addstr(s, y, x, title, orange)
+        self._safe_addstr(s, y, x + len(title),
+                          "─" * max(0, w - len(title)), orange)
+        if self.selected_agent is None:
+            return
+        items = self.notifications.for_agent(self.selected_agent)
+        if not items:
+            self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
+            return
+        for i, (ts, status, message) in enumerate(items[:h - 1]):
+            line = " %s %-10s %s" % (
+                time.strftime("%H:%M:%S", time.localtime(ts)), status,
+                message)
+            self._safe_addstr(s, y + 1 + i, x, line[:w])
 
     def _norm_selection(self):
         if not self.selection:
