@@ -192,6 +192,10 @@ class App:
         self._panel_consumed = False
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
+        # Dernières valeurs d'arguments saisies au lancement :
+        # (espace, agent) -> {argument: valeur}. Préremplissage du
+        # dialogue et démarrages planifiés silencieux.
+        self.args_values = {}
         self.launch_sel = None      # lancement affiché dans l'historique
         # Défilement de la vue historique : les lancements depuis le
         # haut de leur liste, le journal depuis son bas (dernières
@@ -981,9 +985,11 @@ class App:
         if not same:
             s.resize(w, h)
 
-    def _spawn_session(self, ws, agent):
+    def _spawn_session(self, ws, agent, command=None):
         """Crée la session d'un agent, en remplaçant une session existante.
 
+        `command` remplace la commande des réglages : c'est ainsi que
+        les arguments demandés au lancement parviennent au processus.
         Ne touche ni à la sélection ni au focus ; renvoie True si la
         session a pu être créée.
         """
@@ -1006,7 +1012,8 @@ class App:
             # Journaux et notifications se raccrochent aux identifiants
             # stables : renommer l'espace ou l'agent ne perd rien.
             self.sessions[key] = Session(
-                ws["name"], ws["path"], agent["name"], agent["command"],
+                ws["name"], ws["path"], agent["name"],
+                command if command is not None else agent["command"],
                 cols=w, rows=h,
                 cwd=os.path.expanduser(agent.get("cwd") or ""),
                 extra_env=env,
@@ -1016,6 +1023,48 @@ class App:
             self._say("démarrage impossible : %s" % e)
             return False
         return True
+
+    def _agent_command(self, ws, agent):
+        """Commande effective d'un agent, arguments compris.
+
+        Sans dialogue : les derniers valeurs saisies au lancement sont
+        réutilisées ; à défaut, l'agent part sans ses arguments. C'est
+        la voie des démarrages planifiés, qui ne peuvent pas poser de
+        question.
+        """
+        spec = (agent.get("args") or "").split()
+        if not spec:
+            return agent["command"]
+        last = self.args_values.get((ws["name"], agent["name"]), {})
+        values = [last.get(a) for a in spec]
+        if any(v is None for v in values):
+            return agent["command"]
+        return agent["command"] + " " + " ".join(values)
+
+    def _ask_agent_args(self, ws, agent, spec):
+        """Dialogue des arguments demandés au lancement d'un agent.
+
+        Un champ par argument défini dans les réglages, prérempli du
+        dernier usage. Renvoie la commande complète, ou None si
+        annulé — le lancement est alors abandonné.
+        """
+        title = "Lancement de « %s » — arguments" % agent["name"]
+        last = self.args_values.get((ws["name"], agent["name"]), {})
+        initials = [last.get(a, "") for a in spec]
+
+        def validate(vals):
+            values = [v[0].strip() for v in vals]
+            for label, v in zip(spec, values):
+                if not v:
+                    return ("« %s » est requis" % label, None)
+            return (None, values)
+
+        values = self._form(title, list(spec), initials, validate)
+        if values is None:
+            return None
+        self.args_values[(ws["name"], agent["name"])] = dict(zip(spec,
+                                                                 values))
+        return agent["command"] + " " + " ".join(values)
 
     def _start_agent(self, agent=None):
         ws = self._ws()
@@ -1032,7 +1081,15 @@ class App:
         old = self.sessions.get(key)
         if old is not None and old.is_running():
             return
-        if not self._spawn_session(ws, agent):
+        # Arguments demandés dans les réglages : le dialogue les
+        # réclame avant chaque lancement manuel.
+        command = agent["command"]
+        spec = (agent.get("args") or "").split()
+        if spec:
+            command = self._ask_agent_args(ws, agent, spec)
+            if command is None:
+                return
+        if not self._spawn_session(ws, agent, command=command):
             return
         self.selected_ws = ws["name"]
         self.selected_agent = agent["name"]
@@ -1075,7 +1132,8 @@ class App:
                 if nxt is None:
                     self.next_run[key] = now + sched["every"] * 60
                 elif now >= nxt:
-                    if self._spawn_session(ws, a):
+                    if self._spawn_session(ws, a,
+                                           command=self._agent_command(ws, a)):
                         self._say("planification : agent « %s » lancé"
                                   % a["name"])
                     self.next_run[key] = time.time() + sched["every"] * 60
@@ -1270,7 +1328,8 @@ class App:
             return
         try:
             self.store.add_agent(self.selected_ws, res["name"],
-                                 res["command"], res["cwd"], res["env"])
+                                 res["command"], res["cwd"], res["env"],
+                                 res["args"])
         except ValueError as e:
             self._say(str(e))
             return
@@ -1297,14 +1356,16 @@ class App:
         res = self._agent_form(
             "Réglages de l'agent « %s »" % self.selected_agent,
             {"name": agent["name"], "command": agent["command"],
-             "cwd": agent.get("cwd") or "", "env": env_text},
+             "cwd": agent.get("cwd") or "", "env": env_text,
+             "args": agent.get("args") or ""},
             original_name=agent["name"])
         if res is None:
             return
         old = self.selected_agent
         try:
             self.store.update_agent(self.selected_ws, old, res["name"],
-                                    res["command"], res["cwd"], res["env"])
+                                    res["command"], res["cwd"], res["env"],
+                                    res["args"])
         except ValueError as e:
             self._say(str(e))
             return
@@ -1592,10 +1653,11 @@ class App:
     def _agent_form(self, title, values, original_name=None):
         """Formulaire modal des réglages d'un agent, création comme édition.
 
-        `values` donne les valeurs initiales (name, command, cwd, env).
-        Renvoie un dict validé {name, command, cwd, env} ou None si
-        annulé. Une erreur (champ requis, nom déjà pris, affectation
-        d'env invalide) s'affiche dans le formulaire sans le fermer.
+        `values` donne les valeurs initiales (name, command, cwd, env,
+        args). Renvoie un dict validé {name, command, cwd, env, args}
+        ou None si annulé. Une erreur (champ requis, nom déjà pris,
+        affectation d'env invalide) s'affiche dans le formulaire sans
+        le fermer.
         """
         def validate(vals):
             name = vals[0][0].strip()
@@ -1604,6 +1666,9 @@ class App:
             env, env_err = _parse_env(vals[3][0].strip())
             if env_err:
                 return (env_err, None)
+            # Arguments demandés au lancement : étiquettes séparées par
+            # des espaces ; vide pour un agent sans paramètre.
+            args = vals[4][0].strip()
             if not command:
                 return ("la commande est requise", None)
             if not name:
@@ -1615,12 +1680,13 @@ class App:
                 if a["name"] == name and name != original_name:
                     return ("un agent nommé « %s » existe déjà" % name, None)
             return (None, {"name": name, "command": command,
-                           "cwd": cwd or None, "env": env})
+                           "cwd": cwd or None, "env": env,
+                           "args": args or None})
 
         return self._form(
-            title, ["Nom", "Commande", "Dossier", "Env"],
+            title, ["Nom", "Commande", "Dossier", "Env", "Arguments"],
             [values.get(k, "")
-             for k in ("name", "command", "cwd", "env")],
+             for k in ("name", "command", "cwd", "env", "args")],
             validate)
 
     def _mouse_passthrough(self, enabled):

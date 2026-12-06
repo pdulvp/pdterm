@@ -185,8 +185,8 @@ class TestPlanification(unittest.TestCase):
         self.app.selected_agent = "a1"
         self.lancees = []
         self.app._spawn_session = (
-            lambda ws, agent: self.lancees.append((ws["name"], agent["name"]))
-            or True)
+            lambda ws, agent, command=None:
+            self.lancees.append((ws["name"], agent["name"])) or True)
 
     def test_echeance_declenche_le_demarrage(self):
         self.store.set_schedule("a", "a1", 0, 120)

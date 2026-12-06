@@ -74,6 +74,7 @@ class Store:
                             "command": a["command"],
                             "cwd": a.get("cwd") or None,
                             "env": a.get("env") or None,
+                            "args": a.get("args") or None,
                             "schedule": self._load_schedule(a.get("schedule")),
                         })
                         if not a.get("id"):
@@ -267,7 +268,8 @@ class Store:
 
     # -- agents ---------------------------------------------------------------
 
-    def add_agent(self, ws_name, agent_name, command, cwd=None, env=None):
+    def add_agent(self, ws_name, agent_name, command, cwd=None, env=None,
+                  args=None):
         ws = self.get(ws_name)
         if ws is None:
             raise ValueError("workspace inconnu : %s" % ws_name)
@@ -284,13 +286,14 @@ class Store:
             "command": command,
             "cwd": cwd or None,
             "env": env or None,
+            "args": args or None,
             "schedule": None,
         })
         self._save()
 
     def update_agent(self, ws_name, old_name, new_name, command,
-                     cwd=None, env=None):
-        """Modifie nom, commande, dossier et env d'un agent existant."""
+                     cwd=None, env=None, args=None):
+        """Modifie nom, commande, dossier, env et arguments d'un agent."""
         ws = self.get(ws_name)
         if ws is None:
             raise ValueError("workspace inconnu : %s" % ws_name)
@@ -307,6 +310,7 @@ class Store:
                 a["command"] = command
                 a["cwd"] = cwd or None
                 a["env"] = env or None
+                a["args"] = args or None
                 self._save()
                 return
         raise ValueError("agent inconnu : %s" % old_name)
