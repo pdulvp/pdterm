@@ -10,6 +10,7 @@ transmis au PTY uniquement quand le terminal a le focus. La souris gère
 la molette (historique ou application), la sélection et le collage.
 """
 
+import base64
 import curses
 import os
 import re
@@ -211,6 +212,9 @@ class App:
         # (échéance, id agent, horodatage, statut, message) — l'échéance
         # vit sur l'horloge monotone.
         self.popup = None
+        # Popup d'information générique (copie, etc.) : (échéance,
+        # message), même durée et même coin que les notifications.
+        self.info_popup = None
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -369,6 +373,38 @@ class App:
         sess = self._current_session()
         return sess is None or not sess.is_running()
 
+    def _copy_system_clipboard(self, text):
+        """Copie système via OSC 52 : le terminal hôte reçoit le texte.
+
+        Le terminal est libre d'honorer ou non la séquence ; au pire
+        la copie interne (clic milieu vers le terminal d'un agent)
+        reste valable. Silence volontaire en cas d'échec d'écriture.
+        """
+        try:
+            payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            os.write(sys.stdout.fileno(),
+                     ("\x1b]52;c;%s\x07" % payload).encode("ascii"))
+        except OSError:
+            pass
+
+    def _copy_launch_path(self):
+        """Chemin réel du journal sélectionné vers le presse-papiers.
+
+        Sous ~/.local/state/pdterm/logs/…, tel quel pour un usage
+        externe (tail -f, éditeur) ; sert aussi de copie interne.
+        """
+        if not self.launch_sel:
+            return
+        ws = self._ws()
+        if ws is None:
+            return
+        agent_id, filename = self.launch_sel
+        path = os.path.join(launch_log_dir(ws["id"], agent_id), filename)
+        self.clipboard = path
+        self._copy_system_clipboard(path)
+        self._say("chemin du journal copié")
+        self.info_popup = (time.monotonic() + self.POPUP_DELAY, path)
+
     def _term_size(self):
         lay = self._layout()
         _, _, w, h = lay["term"]
@@ -467,6 +503,10 @@ class App:
             if ch == "w" and self._journal_view_visible():
                 self.journal_wrap = not self.journal_wrap
                 return
+            # [c] copie le chemin du journal sélectionné.
+            if ch == "c" and self._journal_view_visible() and self.launch_sel:
+                self._copy_launch_path()
+                return
             self._terminal_key(ch)
             return
         # Séquence d'échappement non traduite hors terminal : ignorée.
@@ -480,6 +520,10 @@ class App:
         # focus ; un agent en cours reçoit la lettre normalement.
         if ch == "w" and self._journal_view_visible():
             self.journal_wrap = not self.journal_wrap
+            return
+        # Copie du chemin du journal sélectionné ([c]), même condition.
+        if ch == "c" and self._journal_view_visible() and self.launch_sel:
+            self._copy_launch_path()
             return
         if ch == "\t":
             self.focus = {"workspaces": "agents", "agents": "terminal",
@@ -618,7 +662,7 @@ class App:
                 self._start_agent()
             else:
                 self._say("agent arrêté — [s] ou Entrée démarre, "
-                          "[w] repli du journal")
+                          "[w] repli, [c] chemin du journal")
             return
         self.scroll_offset = 0
         self.selection = None
@@ -2055,40 +2099,57 @@ class App:
         now = time.monotonic()
         if self.popup is not None and now >= self.popup[0]:
             self.popup = None
+        if self.info_popup is not None and now >= self.info_popup[0]:
+            self.info_popup = None
         if self.popup is None and self.popup_queue:
             agent_id, ts, status, message = self.popup_queue.popleft()
             self.popup = (now + self.POPUP_DELAY,
                           agent_id, ts, status, message)
 
     def _draw_popup(self, lay):
-        """Popup d'une notification reçue, en bas à droite.
+        """Popups en bas à droite : notification reçue, information.
 
-        Dessiné en dernier, par-dessus tout — terminal compris — et la
-        frame suivante repeint l'écran : aucune trace après expiration.
+        Dessinés en dernier, par-dessus tout — terminal compris — et
+        la frame suivante repeint l'écran : aucune trace après
+        expiration.
         """
-        if self.popup is None:
+        if self.popup is None and self.info_popup is None:
             return
-        _, agent_id, ts, status, message = self.popup
         s = self.stdscr
         rows, cols = s.getmaxyx()
         if rows < 6 or cols < 24:
             return
-        agent = self._agent_by_id(agent_id)
-        name = agent["name"] if agent else agent_id
-        l1 = " %s  %s %s" % (name,
-                             time.strftime("%H:%M:%S", time.localtime(ts)),
-                             status)
-        w = min(max(len(l1) + 1, len(message) + 2),
-                max(24, cols // 2))
-        x = cols - w - 1
-        y = rows - 4
         orange = self._ui_orange_attr()
-        title = " NOTIFICATION "
-        self._safe_addstr(s, y, x, title, orange)
-        self._safe_addstr(s, y, x + len(title), "─" * (w - len(title)),
-                          orange)
-        self._safe_addstr(s, y + 1, x, l1[:w].ljust(w))
-        self._safe_addstr(s, y + 2, x, (" %s" % message)[:w].ljust(w))
+        if self.popup is not None:
+            _, agent_id, ts, status, message = self.popup
+            agent = self._agent_by_id(agent_id)
+            name = agent["name"] if agent else agent_id
+            l1 = " %s  %s %s" % (
+                name, time.strftime("%H:%M:%S", time.localtime(ts)),
+                status)
+            w = min(max(len(l1) + 1, len(message) + 2),
+                    max(24, cols // 2))
+            x = cols - w - 1
+            y = rows - 4
+            title = " NOTIFICATION "
+            self._safe_addstr(s, y, x, title, orange)
+            self._safe_addstr(s, y, x + len(title),
+                              "─" * (w - len(title)), orange)
+            self._safe_addstr(s, y + 1, x, l1[:w].ljust(w))
+            self._safe_addstr(s, y + 2, x, (" %s" % message)[:w].ljust(w))
+        # Popup d'information générique : au-dessus d'une éventuelle
+        # notification, sinon au même endroit. Le message n'y est pas
+        # rogné à la demi-largeur : un chemin doit rester lisible.
+        if self.info_popup is not None:
+            _, message = self.info_popup
+            w = min(len(message) + 2, cols - 2)
+            x = cols - w - 1
+            y = rows - 7 if self.popup is not None else rows - 4
+            title = " PRESSE-PAPIERS "
+            self._safe_addstr(s, y, x, title, orange)
+            self._safe_addstr(s, y, x + len(title),
+                              "─" * (w - len(title)), orange)
+            self._safe_addstr(s, y + 1, x, (" %s" % message)[:w].ljust(w))
 
     def _norm_selection(self):
         if not self.selection:
