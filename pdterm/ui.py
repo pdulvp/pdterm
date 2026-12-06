@@ -25,6 +25,10 @@ from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
 
+# Fin de journal lue pour l'affichage : la molette défile dans ces
+# lignes, au-delà il faut ouvrir le fichier.
+JOURNAL_TAIL_BYTES = 262144
+
 # Séquences d'échappement que curses ne traduit pas toujours : en mode
 # clavier (smkx) il n'attend que les formes du mode application (\EOA…),
 # mais certains terminaux envoient les formes normales (\E[A…). On les
@@ -183,6 +187,11 @@ class App:
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
         self.launch_sel = None      # lancement affiché dans l'historique
+        # Défilement de la vue historique : les lancements depuis le
+        # haut de leur liste, le journal depuis son bas (dernières
+        # lignes à défilement nul).
+        self.launch_scroll = 0
+        self.journal_scroll = 0
         # File des popups de notifications (remplie par le fil du
         # serveur HTTP via le rappel du hub) : deque.append y est
         # atomique.
@@ -689,7 +698,7 @@ class App:
             return
         s = self._current_session()
         if s is None or not s.is_running():
-            self._click_history(mx, my)
+            self._click_history(mx, my, bstate)
             return
         col = mx - tx
         row = my - ty
@@ -728,21 +737,39 @@ class App:
                 with s.view() as emu:
                     s.write(emu.paste(self.clipboard))
 
-    def _click_history(self, mx, my):
-        """Clic dans la vue d'historique : choisir le lancement à lire.
+    def _click_history(self, mx, my, bstate=0):
+        """Clic et molette dans la vue d'historique.
 
         Vue agent ou vue espace, la liste porte des enregistrements
-        (identifiant agent, fichier). Un clic dans le panneau des
-        notifications ne fait rien pour l'instant — la notification
-        n'y est pas interactive.
+        (identifiant agent, fichier). La molette fait défiler la section
+        visée : lancements (depuis le haut) ou journal (depuis le bas) ;
+        la position du pointeur suffit, aucune notion de focus. Un clic
+        dans le panneau des notifications ne fait rien pour l'instant —
+        la notification n'y est pas interactive.
         """
         lay = self._layout()
-        lstr, nstr, _ = self._history_panels(lay["term"])
+        lstr, nstr, logr = self._history_panels(lay["term"])
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
             return
+        jy, jx, jw, jh = logr
+        if jx <= mx < jx + jw and jy <= my < jy + jh:
+            if bstate & curses.BUTTON4_PRESSED:
+                self.journal_scroll += SCROLL_STEP
+            elif bstate & curses.BUTTON5_PRESSED:
+                self.journal_scroll = max(0,
+                                          self.journal_scroll - SCROLL_STEP)
+            return
         ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
+            if bstate & (curses.BUTTON4_PRESSED
+                         | curses.BUTTON5_PRESSED):
+                if bstate & curses.BUTTON4_PRESSED:
+                    self.launch_scroll = max(0,
+                                             self.launch_scroll - SCROLL_STEP)
+                else:
+                    self.launch_scroll += SCROLL_STEP
+                return
             ws = self._ws()
             agent = self._scheduled_agent()
             if agent is not None:
@@ -751,9 +778,10 @@ class App:
                             if ws else [])
             else:
                 launches = self._ws_launches(ws) if ws else []
-            idx = my - ly - 1
-            if 0 <= idx < len(launches):
+            idx = my - ly - 1 + self.launch_scroll
+            if 0 <= idx < len(launches) and self.launch_sel != launches[idx]:
                 self.launch_sel = launches[idx]
+                self.journal_scroll = 0
             return
         self._say("agent arrêté — [s] ou Entrée démarre")
 
@@ -1724,10 +1752,19 @@ class App:
             launches = self._ws_launches(ws)
         if launches and self.launch_sel not in launches:
             self.launch_sel = launches[0]
+            self.launch_scroll = 0
+            self.journal_scroll = 0
         if not launches:
             self.launch_sel = None
+            self.launch_scroll = 0
+            self.journal_scroll = 0
         lstr, nstr, logr = self._history_panels(rect)
         ly, lx, lw, lh = lstr
+        # La fenêtre des lancements reste ancrée : un défilement au-delà
+        # des bornes est ramené à la dernière page utile.
+        vis = max(0, lh - 1)
+        self.launch_scroll = max(0, min(self.launch_scroll,
+                                        max(0, len(launches) - vis)))
         # Panneau du haut gauche : les derniers lancements.
         orange = self._ui_orange_attr()
         title = " LANCEMENTS "
@@ -1737,7 +1774,8 @@ class App:
         if not launches:
             self._safe_addstr(s, ly + 1, lx + 1,
                               "(aucun lancement enregistré)", curses.A_DIM)
-        for i, (agent_id, name) in enumerate(launches[:lh - 1]):
+        for i, (agent_id, name) in enumerate(
+                launches[self.launch_scroll:self.launch_scroll + vis]):
             mark = "\u203a" if (agent_id, name) == self.launch_sel else " "
             label = self._launch_label(name)
             # Vue espace : le nom de l'agent précède la date.
@@ -1779,17 +1817,26 @@ class App:
                                  label)
         if sess is not None and not sess.is_running():
             label += " — terminé (code %s)" % sess.exit_code
-        head = " JOURNAL %s " % label
-        self._safe_addstr(s, jy, jx, head[:jw], orange)
-        self._safe_addstr(s, jy, jx + len(head), "─" * max(0, jw - len(head)),
-                          orange)
         text = ""
         if self.launch_sel:
             text = _strip_ansi(read_launch_tail(ws["id"],
                                                 self.launch_sel[0],
-                                                self.launch_sel[1]))
-        lines = text.split("\n")[-(jh - 1):] if text else []
-        for i, line in enumerate(lines):
+                                                self.launch_sel[1],
+                                                nbytes=JOURNAL_TAIL_BYTES))
+        lines = text.split("\n") if text else []
+        # Défilement du journal : offset en lignes depuis le bas ; les
+        # dernières lignes restent visibles à offset nul.
+        self.journal_scroll = max(0, min(self.journal_scroll,
+                                         max(0, len(lines) - (jh - 1))))
+        if self.journal_scroll:
+            label += " (−%d lignes)" % self.journal_scroll
+        head = " JOURNAL %s " % label
+        self._safe_addstr(s, jy, jx, head[:jw], orange)
+        self._safe_addstr(s, jy, jx + len(head), "─" * max(0, jw - len(head)),
+                          orange)
+        end = len(lines) - self.journal_scroll
+        start = max(0, end - (jh - 1))
+        for i, line in enumerate(lines[start:end]):
             self._safe_addstr(s, jy + 1 + i, jx + 1, line[:jw - 2])
 
     def _ws_launches(self, ws):

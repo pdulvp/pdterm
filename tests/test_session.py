@@ -8,8 +8,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from pdterm.session import (Session, _prune_logs, launch_exit_code,  # noqa: E402
-                            launch_log_dir, list_launches, read_launch_tail)
+from pdterm.session import (KEEP_LAUNCHES, Session, _prune_logs,  # noqa: E402
+                            launch_exit_code, launch_log_dir, list_launches,
+                            read_launch_tail)
 
 
 def wait_for(predicate, timeout=5.0):
@@ -214,19 +215,21 @@ class SessionTest(unittest.TestCase):
     def test_purge_des_anciens_journaux(self):
         log_dir = os.path.join(self.dir, "logs")
         os.makedirs(log_dir)
-        for i in range(12):
-            with open(os.path.join(log_dir, "20260101-0000%02d-1.log" % i),
+        total = KEEP_LAUNCHES + 2
+        for i in range(total):
+            with open(os.path.join(log_dir, "20260101-%06d-1.log" % i),
                       "w") as f:
                 f.write("x")
             if i < 2:  # compagnons sur les journaux appelés à disparaître
                 with open(os.path.join(log_dir,
-                                       "20260101-0000%02d-1.log.exit" % i),
+                                       "20260101-%06d-1.log.exit" % i),
                           "w") as f:
                     f.write("0\n")
         _prune_logs(log_dir)
         restants = sorted(f for f in os.listdir(log_dir))
         self.assertEqual(restants,
-                         ["20260101-0000%02d-1.log" % i for i in range(2, 12)])
+                         ["20260101-%06d-1.log" % i
+                          for i in range(2, total)])
 
 
 if __name__ == "__main__":

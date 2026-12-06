@@ -25,7 +25,7 @@ from .vt import Terminal
 READ_CHUNK = 65536
 
 # Nombre de lancements conservés par agent dans le dossier de journaux.
-KEEP_LAUNCHES = 10
+KEEP_LAUNCHES = 50
 
 
 def _sanitize(name):
