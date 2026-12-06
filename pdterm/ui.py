@@ -184,6 +184,7 @@ class App:
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
         self.message = ""
+        self.message_until = 0.0
         self.running = True
         self.pair_cache = {}
         self.next_pair = 1
@@ -241,6 +242,16 @@ class App:
                              | curses.REPORT_MOUSE_POSITION)
         except curses.error:
             pass
+        # Suivi du mouvement bouton tenu (1002) : sans capacité XM dans
+        # le terminfo, ncurses n'active que le 1000 et un glisser ne
+        # produit alors aucun événement de mouvement. Comme le collage
+        # 2004 plus bas, le mode est posé directement ; PDCurses sous
+        # Windows lit la souris lui-même, la séquence n'y sert à rien.
+        if sys.platform != "win32":
+            try:
+                os.write(sys.stdout.fileno(), b"\x1b[?1002h")
+            except OSError:
+                pass
         self.colors_n = curses.COLORS if curses.has_colors() else 8
 
         # Collage entre crochets : le terminal encadre le presse-papiers,
@@ -258,6 +269,11 @@ class App:
                 os.write(sys.stdout.fileno(), b"\x1b[?2004l")
             except OSError:
                 pass
+            if sys.platform != "win32":
+                try:
+                    os.write(sys.stdout.fileno(), b"\x1b[?1002l")
+                except OSError:
+                    pass
 
     def _loop(self):
         s = self.stdscr
@@ -449,6 +465,9 @@ class App:
 
     def _say(self, msg):
         self.message = msg
+        # Un message frais prend la place de l'aide dans la barre
+        # d'état (voir _draw_status) ; au-delà, l'aide revient.
+        self.message_until = time.monotonic() + 4
 
     def _ws(self):
         return self.store.get(self.selected_ws) if self.selected_ws else None
@@ -742,6 +761,13 @@ class App:
             _, mx, my, _, bstate = curses.getmouse()
         except curses.error:
             return
+        # Mouvement seul (REPORT_MOUSE_POSITION sans bit de bouton) :
+        # hors du terminal, rien à faire — les panneaux ne réagissent
+        # qu'aux boutons et à la molette, et un glisser qui les traverse
+        # ne doit ni cliquer ni sélectionner.
+        if self._motion_seule(bstate):
+            self._click_terminal(mx, my, bstate)
+            return
         lay = self._layout()
         sy, sx, sw, sh = lay["status"]
         if my == sy:
@@ -858,7 +884,10 @@ class App:
             return
         s = self._current_session()
         if s is None or not s.is_running():
-            self._click_history(mx, my, bstate)
+            # Vue historique : le survol n'y change rien, seul un
+            # bouton (clic, molette) est pris en compte.
+            if not self._motion_seule(bstate):
+                self._click_history(mx, my, bstate)
             return
         col = mx - tx
         row = my - ty
@@ -885,17 +914,46 @@ class App:
         yfb = self._view_total - 1 - (self._view_start + row)
         if bstate & curses.BUTTON1_PRESSED:
             self.selection = ((col, yfb), (col, yfb))
-        elif bstate & curses.REPORT_MOUSE_POSITION and self.selection:
-            self.selection = (self.selection[0], (col, yfb))
+        elif bstate & curses.REPORT_MOUSE_POSITION:
+            # La pression peut être absorbée par ncurses (mouvement
+            # arrivé dans les 200 ms de mouseinterval) : le premier
+            # mouvement ancre alors la sélection.
+            if self.selection:
+                self.selection = (self.selection[0], (col, yfb))
+            else:
+                self.selection = ((col, yfb), (col, yfb))
         elif bstate & curses.BUTTON1_RELEASED and self.selection:
             self.selection = (self.selection[0], (col, yfb))
-            self.clipboard = self._selection_text()
-            self._say("sélection copiée (%d caractères) — clic milieu "
-                      "pour coller" % len(self.clipboard))
+            self._copy_selection()
+        elif bstate & curses.BUTTON1_CLICKED:
+            # Clic rapide : pression et relâchement en moins de
+            # mouseinterval, ncurses ne rapporte que lui ; il efface la
+            # sélection, comme dans un terminal ordinaire.
+            self.selection = None
         elif bstate & curses.BUTTON2_CLICKED:
             if self.clipboard and s.is_running():
                 with s.view() as emu:
                     s.write(emu.paste(self.clipboard))
+
+    @staticmethod
+    def _motion_seule(bstate):
+        """Vrai pour un événement de mouvement sans bit de bouton."""
+        return (bstate & curses.REPORT_MOUSE_POSITION
+                and not bstate & ~curses.REPORT_MOUSE_POSITION)
+
+    def _copy_selection(self):
+        """Relâchement d'une sélection : presse-papiers interne et système.
+
+        Le presse-papiers interne reste la source du clic milieu ; la
+        copie système (OSC 52, puis outils natifs) rend le texte
+        récupérable hors de pdterm.
+        """
+        self.clipboard = self._selection_text()
+        if not self.clipboard:
+            return
+        self._copy_system_clipboard(self.clipboard)
+        self._say("sélection copiée (%d caractères) — clic milieu "
+                  "pour coller" % len(self.clipboard))
 
     def _click_history(self, mx, my, bstate=0):
         """Clic et molette dans la vue d'historique.
@@ -2346,6 +2404,16 @@ class App:
         s = self.stdscr
         sy, sx, sw, sh = lay["status"]
         self._buttons = []
+        msg = self.message
+        if self.scroll_offset:
+            msg = "(historique −%d) %s" % (self.scroll_offset, msg)
+        if msg and time.monotonic() < self.message_until:
+            # Message frais : il prend toute la barre — les boutons et
+            # l'aide la remplissent déjà à 80 colonnes et le rognaient
+            # jusqu'à le rendre illisible. Les clics sur la barre sont
+            # ignorés pendant ce temps (_buttons vide).
+            self._safe_addstr(s, sy, 1, msg[:sw - 2])
+            return
         buttons = [
             ("a", "espace", "ws"),
             ("r", "réglages", "rename"),
@@ -2360,9 +2428,6 @@ class App:
             self._safe_addstr(s, sy, x, text, curses.A_REVERSE)
             self._buttons.append((x, x + len(text), action))
             x += len(text)
-        msg = self.message
-        if self.scroll_offset:
-            msg = "(historique −%d) %s" % (self.scroll_offset, msg)
         if self.focus == "terminal":
             hint = "Maj+Tab : sortir du terminal"
         elif self.focus == "workspaces":
