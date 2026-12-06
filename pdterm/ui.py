@@ -14,6 +14,8 @@ import base64
 import curses
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 from collections import deque
@@ -378,11 +380,13 @@ class App:
         return sess is None or not sess.is_running()
 
     def _copy_system_clipboard(self, text):
-        """Copie système via OSC 52 : le terminal hôte reçoit le texte.
+        """Copie système : OSC 52 d'abord, outils natifs ensuite.
 
-        Le terminal est libre d'honorer ou non la séquence ; au pire
-        la copie interne (clic milieu vers le terminal d'un agent)
-        reste valable. Silence volontaire en cas d'échec d'écriture.
+        La séquence OSC 52 est la seule voie quand pdterm tourne via
+        SSH, mais tous les terminaux ne l'honorent pas (VTE la ignore,
+        d'autres l'exigent en option) : les outils du serveur
+        graphique sont tentés aussi. Les deux portent le même texte ;
+        l'échec de l'un ne bloque pas l'autre.
         """
         try:
             payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -390,6 +394,35 @@ class App:
                      ("\x1b]52;c;%s\x07" % payload).encode("ascii"))
         except OSError:
             pass
+        for cmd in self._clipboard_commands():
+            try:
+                subprocess.run(cmd, input=text.encode("utf-8"),
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=2)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+
+    @staticmethod
+    def _clipboard_commands():
+        """Commandes candidates du presse-papiers, selon l'environnement.
+
+        Wayland d'abord (wl-copy), puis X11 (xclip, xsel) : seule la
+        première commande disponible est exécutée.
+        """
+        cmds = []
+        if os.environ.get("WAYLAND_DISPLAY"):
+            wl = shutil.which("wl-copy")
+            if wl:
+                cmds.append([wl])
+        if os.environ.get("DISPLAY"):
+            xclip = shutil.which("xclip")
+            if xclip:
+                cmds.append([xclip, "-selection", "clipboard"])
+            xsel = shutil.which("xsel")
+            if xsel:
+                cmds.append([xsel, "--clipboard", "--input"])
+        return cmds
 
     def _copy_launch_path(self):
         """Chemin réel du journal sélectionné vers le presse-papiers.

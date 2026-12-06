@@ -67,6 +67,16 @@ class TestCopieCheminJournal(unittest.TestCase):
         self.app._draw()
         self.chemin = os.path.join(
             d, "20260101-010000-1.log")
+        # Environnement graphique neutralisé : les tests ne doivent pas
+        # écrire dans le vrai presse-papiers de la machine.
+        self._env = {}
+        for var in ("DISPLAY", "WAYLAND_DISPLAY"):
+            self._env[var] = os.environ.pop(var, None)
+
+    def tearDown(self):
+        for var, val in self._env.items():
+            if val is not None:
+                os.environ[var] = val
 
     def test_copie_interne_et_message(self):
         self.app.focus = "workspaces"
@@ -101,6 +111,75 @@ class TestCopieCheminJournal(unittest.TestCase):
         self.app.focus = "workspaces"
         self.app._handle_key("c")
         self.assertEqual(self.app.clipboard, "précédent")
+
+
+class TestFallbackPressePapiers(unittest.TestCase):
+    """OSC 52 ignoré par le terminal : repli sur les outils natifs."""
+
+    def setUp(self):
+        self.app = object.__new__(App)
+        self._env = {}
+        for var in ("DISPLAY", "WAYLAND_DISPLAY"):
+            self._env[var] = os.environ.pop(var, None)
+
+    def tearDown(self):
+        for var, val in self._env.items():
+            if val is not None:
+                os.environ[var] = val
+
+    def test_commandes_candidates_selon_environnement(self):
+        # Wayland : wl-copy seul ; X11 : xclip puis xsel ; ni l'un ni
+        # l'autre : rien, la séquence OSC 52 reste la seule tentative.
+        bin_dir = tempfile.mkdtemp()
+        for name in ("wl-copy", "xclip", "xsel"):
+            p = os.path.join(bin_dir, name)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(p, 0o755)
+        ancien = os.environ.get("PATH")
+        os.environ["PATH"] = bin_dir
+        try:
+            os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+            self.assertEqual([os.path.basename(c[0])
+                              for c in App._clipboard_commands()],
+                             ["wl-copy"])
+            del os.environ["WAYLAND_DISPLAY"]
+            os.environ["DISPLAY"] = ":0"
+            self.assertEqual([os.path.basename(c[0])
+                              for c in App._clipboard_commands()],
+                             ["xclip", "xsel"])
+            os.environ.pop("DISPLAY")
+            self.assertEqual(App._clipboard_commands(), [])
+        finally:
+            if ancien is not None:
+                os.environ["PATH"] = ancien
+
+    def test_outil_natif_recoit_le_texte(self):
+        # L'outil disponible reçoit le texte sur son entrée standard.
+        bin_dir = tempfile.mkdtemp()
+        recu = os.path.join(bin_dir, "recu.txt")
+        stub = os.path.join(bin_dir, "wl-copy")
+        with open(stub, "w") as f:
+            # /bin/cat en absolu : le PATH du test ne contient que le
+            # dossier des outils factices.
+            f.write("#!/bin/sh\nexec /bin/cat > %s\n" % recu)
+        os.chmod(stub, 0o755)
+        ancien = os.environ.get("PATH")
+        os.environ["PATH"] = bin_dir
+        os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+        try:
+            self.app._copy_system_clipboard("/chemin/journal.log")
+        finally:
+            if ancien is not None:
+                os.environ["PATH"] = ancien
+            del os.environ["WAYLAND_DISPLAY"]
+        with open(recu) as f:
+            self.assertEqual(f.read(), "/chemin/journal.log")
+
+    def test_absence_outil_est_silencieuse(self):
+        # Ni OSC 52 honoré, ni outil présent : aucun crash, la copie
+        # interne reste en place.
+        self.app._copy_system_clipboard("/chemin/journal.log")
 
 
 if __name__ == "__main__":
