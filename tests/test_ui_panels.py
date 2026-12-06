@@ -125,16 +125,23 @@ class TestDefilementPanneaux(unittest.TestCase):
                     cells[x + i] = ch
         return "".join(cells.get(x, " ") for x in range(24)).rstrip()
 
+    def _premiere_et_derniere_lignes_agents(self):
+        """Première et dernière rangées d'éléments du panneau agents."""
+        ay, ax, aw, ah = self.app._layout()["ag"]
+        return ay + 1, ay + ah - 2
+
     def test_les_flèches_font_défiler_la_liste(self):
         self._trace()
         for _ in range(40):
             self.app._handle_key(curses.KEY_DOWN)
         self.assertEqual(self.app.agent_cursor, 40)
         self._trace()
-        # Fenêtre de 30 lignes : la tête liste agent-12, le curseur
-        # agent-41 est en bas du panneau.
-        self.assertIn("agent-12", self._ligne(4))
-        self.assertIn("agent-41", self._ligne(33))
+        # Le curseur agent-41 est en bas de la fenêtre ; la tête liste
+        # l'élément décalé d'autant que la fenêtre compte de lignes.
+        tete, bas = self._premiere_et_derniere_lignes_agents()
+        premier = 40 - (bas - tete + 1) + 1
+        self.assertIn("agent-%02d" % (premier + 1), self._ligne(tete))
+        self.assertIn("agent-41", self._ligne(bas))
 
     def test_la_molette_du_panneau_défile(self):
         self._trace()
@@ -149,7 +156,8 @@ class TestDefilementPanneaux(unittest.TestCase):
             curses.getmouse = original
         self.assertEqual(self.app.ag_view, 5)
         self._trace()
-        self.assertIn("agent-06", self._ligne(4))
+        tete, _ = self._premiere_et_derniere_lignes_agents()
+        self.assertIn("agent-06", self._ligne(tete))
 
 
 if __name__ == "__main__":
