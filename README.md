@@ -1,5 +1,7 @@
 # PDTerm
 
+<img width="1300" height="680" alt="image" src="https://github.com/user-attachments/assets/cd4791fd-71c2-4acf-ab28-ac4ce1576cf1" />
+
 Gestionnaire d'espaces de travail et d'agents persistants, entièrement
 dans le terminal. Application Python 3 qui n'utilise que la bibliothèque
 standard : rien à installer, pas de `.venv`, pas de navigateur.
