@@ -24,7 +24,7 @@ curses.init_pair = lambda n, f, b: None
 curses.color_pair = lambda n: 0
 
 from pdterm.store import Store  # noqa: E402
-from pdterm.ui import App  # noqa: E402
+from pdterm.ui import SCROLL_STEP, App  # noqa: E402
 from pdterm.vt import BLANK_CELL  # noqa: E402
 
 
@@ -48,18 +48,26 @@ class EcranFactice:
 
 
 class EmuFactice:
-    """Émulateur factice : contenu fixe, souris désactivée."""
+    """Émulateur factice : contenu fixe, souris désactivée.
+
+    visible_lines tient compte du décalage : chaque ligne d'offset est
+    une ligne d'historique rendue comme les autres, ce qui suffit à
+    tester le défilement du glisser.
+    """
 
     def __init__(self, lignes):
         self._lignes = lignes
         self.alt = None
         self.cols = 96
+        self.scrollback = []
 
     def mouse_enabled(self):
         return False
 
     def visible_lines(self, offset=0):
-        return self._lignes
+        avant = [ligne("~" * 10) for _ in
+                 range(min(offset, len(self.scrollback)))]
+        return avant + self._lignes
 
 
 class SessionFactice:
@@ -191,3 +199,101 @@ class TestMessageDEtat(unittest.TestCase):
         self.app.message_until = 0.0
         ligne = self._ligne_statut()
         self.assertTrue(any("Tab" in t for x, t in ligne))
+
+
+class TestDefilementDuGlisser(unittest.TestCase):
+    """Un glisser sorti par le bas fait défiler et étend la sélection."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        self.store.add_agent("ws1", "a1", "true")
+        self.app = App(None, self.store)
+        self.app.stdscr = EcranFactice()
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+        self.emu = EmuFactice([ligne("ABCDE"), ligne("FGHIJ"),
+                               ligne("KLMNO")])
+        self.emu.scrollback = [ligne("~" * 10)] * 50
+        self.app.sessions[("ws1", "a1")] = SessionFactice(self.emu)
+        self.app._view_total = 3
+        self.app._view_start = 0
+        self.app._copy_system_clipboard = mock.Mock()
+
+    def souris(self, mx, my, bstate):
+        original = curses.getmouse
+        curses.getmouse = lambda: (0, mx, my, 0, bstate)
+        try:
+            self.app._handle_mouse()
+        finally:
+            curses.getmouse = original
+
+    def _amorce_le_glisser(self):
+        # Terminal à partir de la ligne 0 : le bas de la zone est à la
+        # ligne 38 (écran de 40 lignes, barre d'état en 39).
+        self.souris(24, 0, curses.BUTTON1_PRESSED)
+        self.souris(25, 37, curses.REPORT_MOUSE_POSITION)
+
+    def test_le_pointeur_sous_le_bord_provoque_le_defilement(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.assertEqual(self.app._drag_dir, 1)
+
+    def test_le_pointeur_revenu_dedans_arrete_le_defilement(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.souris(25, 5, curses.REPORT_MOUSE_POSITION)
+        self.assertEqual(self.app._drag_dir, 0)
+
+    def test_le_relachement_arrete_le_defilement(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.souris(25, 39, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app._drag_dir, 0)
+
+    def test_autoscroll_avance_et_etend_la_selection(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.app._autoscroll()
+        self.assertEqual(self.app.scroll_offset, SCROLL_STEP)
+        # La sélection va de la ligne d'ancrage à la dernière ligne
+        # visible (y_depuis_bas 0 avec le contenu factice).
+        self.assertEqual(self.app.selection, ((0, 2), (1, 0)))
+
+    def test_autoscroll_s_arrete_a_la_limite_de_l_historique(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        for _ in range(20):
+            self.app._autoscroll()
+        self.assertEqual(self.app.scroll_offset, len(self.emu.scrollback))
+
+
+    def test_le_relachement_sous_le_terminal_copie(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.app._autoscroll()
+        self.souris(25, 39, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app._drag_dir, 0)
+        self.assertTrue(self.app.clipboard)
+        self.app._copy_system_clipboard.assert_called_once_with(
+            self.app.clipboard)
+
+    def test_une_selection_sur_plusieurs_lignes_copie_tout(self):
+        # Chemin historique : pression, aucun mouvement (terminaux sans
+        # suivi de mouvement), relâchement deux lignes plus bas.
+        self.souris(24, 0, curses.BUTTON1_PRESSED)
+        self.souris(28, 2, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.clipboard, "ABCDE\nFGHIJ\nKLMNO")
+
+    def test_une_nouvelle_pression_efface_l_ancienne_selection(self):
+        self._amorce_le_glisser()
+        self.souris(25, 39, curses.REPORT_MOUSE_POSITION)
+        self.souris(5, 5, curses.BUTTON1_PRESSED)   # panneau des espaces
+        self.assertIsNone(self.app.selection)
+        self.souris(5, 5, curses.BUTTON1_RELEASED)
+        self.app._copy_system_clipboard.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

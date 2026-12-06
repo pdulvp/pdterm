@@ -183,6 +183,7 @@ class App:
         self.scroll_offset = 0
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
+        self._drag_dir = 0          # défilement du glisser : -1, 0 ou +1
         self.message = ""
         self.message_until = 0.0
         self.running = True
@@ -291,6 +292,7 @@ class App:
         s.timeout(80)
         while self.running:
             self._check_schedules()
+            self._autoscroll()
             self._draw()
             ch = self._next_key(s)
             if ch is None:
@@ -768,6 +770,22 @@ class App:
         if self._motion_seule(bstate):
             self._click_terminal(mx, my, bstate)
             return
+        # Relâchement, clic, nouvelle pression : le glisser est fini,
+        # le défilement qu'il provoquait s'arrête.
+        self._drag_dir = 0
+        if bstate & curses.BUTTON1_PRESSED:
+            # Nouveau geste : l'ancienne sélection s'efface ; dans le
+            # terminal, la pression qui suit en pose une autre.
+            self.selection = None
+        elif (bstate & curses.BUTTON1_RELEASED
+                and self.selection is not None):
+            # Relâchement hors du terminal : le glisser s'achève tel
+            # quel — son extrémité suit déjà le bord défilé. Dans le
+            # terminal, _click_terminal l'étend au pointeur d'abord.
+            ty, tx, tw, th = self._layout()["term"]
+            if not (tx <= mx < tx + tw and ty <= my < ty + th):
+                self._copy_selection()
+                return
         lay = self._layout()
         sy, sx, sw, sh = lay["status"]
         if my == sy:
@@ -880,6 +898,16 @@ class App:
     def _click_terminal(self, mx, my, bstate):
         lay = self._layout()
         ty, tx, tw, th = lay["term"]
+        # Glisser en cours : le pointeur au-delà d'un bord vertical du
+        # terminal déclenche le défilement (voir _autoscroll) ; revenu
+        # dans les bornes, il l'arrête. Hors de ces bornes, l'événement
+        # n'entre pas dans la zone et ne doit pas y être perdu.
+        if self._motion_seule(bstate) and self.selection is not None:
+            row = my - ty
+            if row < 0 or row >= th:
+                self._drag_dir = -1 if row < 0 else 1
+                return
+            self._drag_dir = 0
         if not (tx <= mx < tx + tw and ty <= my < ty + th):
             return
         s = self._current_session()
@@ -940,6 +968,34 @@ class App:
         """Vrai pour un événement de mouvement sans bit de bouton."""
         return (bstate & curses.REPORT_MOUSE_POSITION
                 and not bstate & ~curses.REPORT_MOUSE_POSITION)
+
+    def _autoscroll(self):
+        """Défilement provoqué par un glisser sorti du terminal.
+
+        Le pointeur au-delà du bord bas fait défiler la vue vers
+        l'historique d'un pas par tour de boucle et étend la sélection
+        jusqu'à la dernière ligne visible. Sans passer par _scroll :
+        celui-ci efface la sélection au retour à zéro, ce qui tuerait
+        le glisser.
+        """
+        if not self._drag_dir or self.selection is None:
+            return
+        s = self._current_session()
+        if s is None or not s.is_running():
+            self._drag_dir = 0
+            return
+        offset = self.scroll_offset + self._drag_dir * SCROLL_STEP
+        with s.view() as emu:
+            offset = max(0, min(len(emu.scrollback), offset))
+            total = len(emu.visible_lines(offset))
+        self.scroll_offset = offset
+        th = self._layout()["term"][3]
+        view_start = max(0, total - th)
+        if self._drag_dir < 0:
+            yfb = total - 1 - view_start
+        else:
+            yfb = total - 1 - min(view_start + th - 1, total - 1)
+        self.selection = (self.selection[0], (self.selection[1][0], yfb))
 
     def _copy_selection(self):
         """Relâchement d'une sélection : presse-papiers interne et système.
@@ -1047,8 +1103,11 @@ class App:
         with s.view() as emu:
             lines = emu.visible_lines(self.scroll_offset)
             total = len(lines)
-            i0 = max(0, total - 1 - y0)
-            i1 = max(0, total - 1 - y1)
+            # y_depuis_bas décroît quand l'indice de ligne croît : la
+            # première ligne de la sélection (yfb le plus grand) a le
+            # plus petit indice.
+            i0 = max(0, total - 1 - y1)
+            i1 = max(0, total - 1 - y0)
             out = []
             for i in range(i0, i1 + 1):
                 if i >= total:
