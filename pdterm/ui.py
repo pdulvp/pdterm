@@ -172,6 +172,11 @@ class App:
         self.selected_agent = None
         self.ws_cursor = 0
         self.agent_cursor = 0
+        # Fenêtre visible des listes défilantes des panneaux : index du
+        # premier élément affiché ; recalé à chaque dessin pour garder
+        # le curseur à l'écran, et déplacé à la molette.
+        self.ws_view = 0
+        self.ag_view = 0
         self.scroll_offset = 0
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
@@ -388,12 +393,47 @@ class App:
                         for a in self._agents()):
             self.selected_agent = None
             self.agent_cursor = 0
+            self.ag_view = 0
 
     def _sync_ws_cursor(self):
         """Le workspace de l'agent sélectionné reste l'espace sélectionné."""
         names = self.store.names()
         if self.selected_ws in names:
             self.ws_cursor = names.index(self.selected_ws)
+
+    def _wheel_panel(self, which, rect, count, delta):
+        """Molette sur un panneau : défile la liste.
+
+        La fenêtre avance dans les bornes de la liste et le curseur la
+        suit s'il en sortirait — sans changer la sélection, comme les
+        flèches qui ne sélectionnent pas dans la liste des agents.
+        """
+        _, _, _, h = rect
+        n_vis = max(1, h - (2 if which == "ag" else 1))
+        view = getattr(self, which + "_view") + delta
+        view = max(0, min(view, max(0, count - n_vis)))
+        setattr(self, which + "_view", view)
+        cur_name = "ws_cursor" if which == "ws" else "agent_cursor"
+        cur = min(max(getattr(self, cur_name), view), view + n_vis - 1)
+        setattr(self, cur_name, min(max(0, cur), max(0, count - 1)))
+
+    @staticmethod
+    def _panel_view(view, cursor, count, visible):
+        """Fenêtre visible d'une liste défilante.
+
+        `view` est l'index du premier élément affiché ; il est ramené
+        dans les bornes de la liste puis décalé pour que le curseur
+        reste à l'écran. `visible` est le nombre de lignes d'éléments
+        affichables.
+        """
+        if visible < 1:
+            visible = 1
+        view = max(0, min(view, max(0, count - visible)))
+        if cursor < view:
+            view = cursor
+        elif cursor >= view + visible:
+            view = cursor - visible + 1
+        return max(0, min(view, max(0, count - visible)))
 
     # -- clavier ----------------------------------------------------------------------
 
@@ -610,18 +650,35 @@ class App:
             return
         wy, wx, ww, wh = lay["ws"]
         if wx <= mx < wx + ww and wy <= my < wy + wh:
+            # Molette sur le panneau : défile la liste, sans sélection.
+            if bstate & curses.BUTTON4_PRESSED:
+                self._wheel_panel("ws", lay["ws"],
+                                  len(self.store.names()), -1)
+                return
+            if bstate & curses.BUTTON5_PRESSED:
+                self._wheel_panel("ws", lay["ws"],
+                                  len(self.store.names()), +1)
+                return
             self._click_panel_button(my, mx)
             if self._panel_consumed:
                 return
             self._click_list(lay["ws"], self.store.names(), mx, my,
-                             "ws"); return
+                             "ws", self.ws_view); return
         ay, ax, aw, ah = lay["ag"]
         if ax <= mx < ax + aw and ay <= my < ay + ah:
+            if bstate & curses.BUTTON4_PRESSED:
+                self._wheel_panel("ag", lay["ag"],
+                                  len(self._agents()), -1)
+                return
+            if bstate & curses.BUTTON5_PRESSED:
+                self._wheel_panel("ag", lay["ag"],
+                                  len(self._agents()), +1)
+                return
             self._click_panel_button(my, mx)
             if self._panel_consumed:
                 return
             self._click_list(lay["ag"], [a["name"] for a in self._agents()],
-                             mx, my, "ag"); return
+                             mx, my, "ag", self.ag_view); return
         sched = lay.get("sched")
         if sched:
             cy, cx, cw, chh = sched
@@ -654,9 +711,9 @@ class App:
                     self._delete_schedule()
                 return
 
-    def _click_list(self, rect, names, mx, my, which):
+    def _click_list(self, rect, names, mx, my, which, view=0):
         y, x, w, h = rect
-        idx = my - y - 1
+        idx = my - y - 1 + view
         if 0 <= idx < len(names):
             if which == "ws":
                 self._select_ws(names[idx])
@@ -1535,16 +1592,24 @@ class App:
         self._buttons = []
         self._panel_buttons = []
         self._tick_popup()
-        self._draw_panel(lay["ws"], "Espaces", self.store.names(),
+        ws_names = self.store.names()
+        self.ws_view = self._panel_view(self.ws_view, self.ws_cursor,
+                                        len(ws_names),
+                                        lay["ws"][3] - 1)
+        self._draw_panel(lay["ws"], "Espaces", ws_names,
                          self.ws_cursor, self.selected_ws,
                          self.focus == "workspaces", self._ws_badge,
-                         plus_action="add_ws")
+                         plus_action="add_ws", view=self.ws_view)
         agents = [a["name"] for a in self._agents()]
+        self.ag_view = self._panel_view(self.ag_view, self.agent_cursor,
+                                        len(agents),
+                                        lay["ag"][3] - 2)
         self._draw_panel(lay["ag"], "Agents", agents, self.agent_cursor,
                          self.selected_agent, self.focus == "agents",
                          self._agent_badge, plus_action="add_agent",
                          bottom_buttons=[("Démarrer", "start"),
-                                         ("Arrêter", "stop")])
+                                         ("Arrêter", "stop")],
+                         view=self.ag_view)
         if lay.get("sched"):
             self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
@@ -1579,7 +1644,8 @@ class App:
         return "\u00d7"         # × terminé
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,
-                    badge=None, plus_action=None, bottom_buttons=None):
+                    badge=None, plus_action=None, bottom_buttons=None,
+                    view=0):
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
@@ -1597,13 +1663,17 @@ class App:
         else:
             self._safe_addstr(s, y, x + len(title) + 3,
                               "─" * (w - len(title) - 3), orange)
-        for i, name in enumerate(items[:h - 2]):
+        # Lignes d'éléments : la dernière rangée du panneau reste
+        # réservée aux boutons d'action quand il y en a.
+        n_vis = h - 2 if bottom_buttons else h - 1
+        for i, name in enumerate(items[view:view + n_vis]):
+            idx = view + i
             mark = "\u203a" if name == selected else " "
             line = " %s %s " % (mark, name)
             if badge:
                 line = " %s%s %s" % (mark, badge(name), name)
             line = line[:w].ljust(w)
-            if i == cursor and focused:
+            if idx == cursor and focused:
                 self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr(True))
             elif name == selected:
                 self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr())
