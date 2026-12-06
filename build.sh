@@ -11,6 +11,7 @@
 set -e
 cd "$(dirname "$0")"
 VERSION=$(cat VERSION)
+echo "__version__ =  \"$VERSION\"" > pdterm/__init__.py
 
 # Mise à plat des seuls .py (pas de __pycache__) : le zipapp copie
 # l'arborescence telle quelle. La licence voyage dans le fichier unique.

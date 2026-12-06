@@ -1,5 +1,5 @@
 {
   "buildCommand": "./build.sh",
   "releaseBuildCommand": "./build.sh",
-  "artifacts": ["build/*${version}*.pyz"]
+  "artifacts": ["build/*${version}*.pyz", "build-win/*${version}*.zip"]
 }
