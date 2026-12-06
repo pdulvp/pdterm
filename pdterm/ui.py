@@ -731,8 +731,10 @@ class App:
     def _click_history(self, mx, my):
         """Clic dans la vue d'historique : choisir le lancement à lire.
 
-        Un clic dans le panneau des notifications ne fait rien pour
-        l'instant — la notification n'y est pas interactive.
+        Vue agent ou vue espace, la liste porte des enregistrements
+        (identifiant agent, fichier). Un clic dans le panneau des
+        notifications ne fait rien pour l'instant — la notification
+        n'y est pas interactive.
         """
         lay = self._layout()
         lstr, nstr, _ = self._history_panels(lay["term"])
@@ -743,8 +745,12 @@ class App:
         if lx <= mx < lx + lw and ly <= my < ly + lh:
             ws = self._ws()
             agent = self._scheduled_agent()
-            launches = (list_launches(ws["id"], agent["id"])
-                        if ws and agent else [])
+            if agent is not None:
+                launches = ([(agent["id"], f)
+                             for f in list_launches(ws["id"], agent["id"])]
+                            if ws else [])
+            else:
+                launches = self._ws_launches(ws) if ws else []
             idx = my - ly - 1
             if 0 <= idx < len(launches):
                 self.launch_sel = launches[idx]
@@ -1692,7 +1698,13 @@ class App:
                 logr)
 
     def _draw_history(self, rect):
-        """Vue d'un agent arrêté : derniers lancements et journal."""
+        """Vue d'un agent arrêté, ou de l'espace sans agent sélectionné.
+
+        Agent sélectionné : ses lancements et ses notifications. Sinon,
+        la même vue pour tout l'espace : lancements de tous ses agents,
+        du plus récent au plus ancien, et notifications reçues d'eux,
+        avec le nom de l'agent sur chaque ligne.
+        """
         s = self.stdscr
         lst, logr = self._history_rects(rect)
         ly, lx, lw, lh = lst
@@ -1701,21 +1713,22 @@ class App:
                               "Créez un espace de travail "
                               "([a] en haut à gauche)", curses.A_DIM)
             return
-        agent = self._scheduled_agent() if self.selected_agent else None
-        if agent is None:
-            self._safe_addstr(s, ly + 1, lx + 1,
-                              "Sélectionnez un agent ([Entrée] dans la liste)",
-                              curses.A_DIM)
-            return
         ws = self._ws()
-        launches = list_launches(ws["id"], agent["id"]) if ws else []
+        agent = self._scheduled_agent() if self.selected_agent else None
+        if ws is None:
+            return
+        if agent is not None:
+            launches = [(agent["id"], f)
+                        for f in list_launches(ws["id"], agent["id"])]
+        else:
+            launches = self._ws_launches(ws)
         if launches and self.launch_sel not in launches:
             self.launch_sel = launches[0]
         if not launches:
             self.launch_sel = None
         lstr, nstr, logr = self._history_panels(rect)
         ly, lx, lw, lh = lstr
-        # Panneau du haut gauche : les 10 derniers lancements.
+        # Panneau du haut gauche : les derniers lancements.
         orange = self._ui_orange_attr()
         title = " LANCEMENTS "
         self._safe_addstr(s, ly, lx, title, orange)
@@ -1724,12 +1737,15 @@ class App:
         if not launches:
             self._safe_addstr(s, ly + 1, lx + 1,
                               "(aucun lancement enregistré)", curses.A_DIM)
-        for i, name in enumerate(launches[:lh - 1]):
-            mark = "\u203a" if name == self.launch_sel else " "
+        for i, (agent_id, name) in enumerate(launches[:lh - 1]):
+            mark = "\u203a" if (agent_id, name) == self.launch_sel else " "
             label = self._launch_label(name)
+            # Vue espace : le nom de l'agent précède la date.
+            if agent is None:
+                label = "%s  %s" % (self._agent_name(agent_id), label)
             # Étiquette du code de sortie : OK (vert), KO (rouge),
             # ? (gris) si inconnu — pdterm interrompu pendant la session.
-            code = launch_exit_code(ws["id"], agent["id"], name)
+            code = launch_exit_code(ws["id"], agent_id, name)
             if code is None:
                 tag, tag_attr = "?", curses.A_DIM
             elif code == 0:
@@ -1741,7 +1757,7 @@ class App:
             prefix = (" %s %s " % (mark, label))[:max(0, lw - len(tag))]
             plain = prefix.ljust(max(0, lw - len(tag)))
             x_tag = lx + len(plain)
-            if name == self.launch_sel:
+            if (agent_id, name) == self.launch_sel:
                 # Sélectionné : surlignage orange de l'interface, sans
                 # couleur propre pour l'étiquette.
                 self._safe_addstr(s, ly + 1 + i, lx, plain + tag,
@@ -1749,15 +1765,18 @@ class App:
             else:
                 self._safe_addstr(s, ly + 1 + i, lx, plain)
                 self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
-        # Panneau du haut droit : les notifications de l'agent.
-        self._draw_notifications(nstr)
+        # Panneau du haut droit : les notifications.
+        self._draw_notifications(nstr, agent)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:
             return
         sess = self._current_session()
-        label = (self._launch_label(self.launch_sel)
+        label = (self._launch_label(self.launch_sel[1])
                  if self.launch_sel else "aucun")
+        if self.launch_sel and agent is None:
+            label = "%s — %s" % (self._agent_name(self.launch_sel[0]),
+                                 label)
         if sess is not None and not sess.is_running():
             label += " — terminé (code %s)" % sess.exit_code
         head = " JOURNAL %s " % label
@@ -1766,18 +1785,41 @@ class App:
                           orange)
         text = ""
         if self.launch_sel:
-            text = _strip_ansi(read_launch_tail(ws["id"], agent["id"],
-                                                self.launch_sel))
+            text = _strip_ansi(read_launch_tail(ws["id"],
+                                                self.launch_sel[0],
+                                                self.launch_sel[1]))
         lines = text.split("\n")[-(jh - 1):] if text else []
         for i, line in enumerate(lines):
             self._safe_addstr(s, jy + 1 + i, jx + 1, line[:jw - 2])
 
-    def _draw_notifications(self, rect):
-        """Panneau des notifications reçues de l'agent sélectionné.
+    def _ws_launches(self, ws):
+        """Tous les lancements de l'espace, agents confondus, du plus
+        récent au plus ancien : [(identifiant agent, fichier)].
+
+        Les noms de fichiers portent l'horodatage de lancement : l'ordre
+        lexicographique est l'ordre chronologique, y compris entre
+        agents.
+        """
+        records = []
+        for a in ws["agents"]:
+            for f in list_launches(ws["id"], a["id"]):
+                records.append((a["id"], f))
+        records.sort(key=lambda r: r[1], reverse=True)
+        return records
+
+    def _agent_name(self, agent_id):
+        """Nom de l'agent portant cet identifiant, sinon l'identifiant."""
+        agent = self._agent_by_id(agent_id)
+        return agent["name"] if agent else agent_id
+
+    def _draw_notifications(self, rect, agent=None):
+        """Panneau des notifications de l'agent sélectionné, ou, sans
+        agent, de tous les agents de l'espace (nom affiché sur chaque
+        ligne).
 
         Chaque ligne porte la date de réception, le statut (10
-        caractères au plus) et le message, tronqué à la largeur. Un clic
-        ne fait encore rien : la ligne n'est pas cliquable.
+        caractères au plus) et le message, tronqués à la largeur. Un
+        clic ne fait encore rien : la ligne n'est pas cliquable.
         """
         s = self.stdscr
         y, x, w, h = rect
@@ -1786,20 +1828,37 @@ class App:
         self._safe_addstr(s, y, x, title, orange)
         self._safe_addstr(s, y, x + len(title),
                           "─" * max(0, w - len(title)), orange)
-        if self.selected_agent is None:
-            return
         # La notification cite l'identifiant stable de l'agent : un
         # renommage ne la perd pas.
-        agent = self._scheduled_agent()
-        items = self.notifications.for_agent(agent["id"]) if agent else []
+        if agent is not None:
+            items = [(ts, status, message, None) for ts, status, message
+                     in self.notifications.for_agent(agent["id"])]
+        else:
+            ws = self._ws()
+            items = self._ws_notifications(ws) if ws else []
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
             return
-        for i, (ts, status, message) in enumerate(items[:h - 1]):
-            line = " %s %-10s %s" % (
-                time.strftime("%H:%M:%S", time.localtime(ts)), status,
-                message)
+        for i, (ts, status, message, name) in enumerate(items[:h - 1]):
+            if name is None:
+                line = " %s %-10s %s" % (
+                    time.strftime("%H:%M:%S", time.localtime(ts)), status,
+                    message)
+            else:
+                line = " %s %-10s %-12s %s" % (
+                    time.strftime("%H:%M:%S", time.localtime(ts)), status,
+                    name, message)
             self._safe_addstr(s, y + 1 + i, x, line[:w])
+
+    def _ws_notifications(self, ws):
+        """Notifications de tous les agents de l'espace, les plus
+        récentes d'abord : [(horodatage, statut, message, nom agent)]."""
+        items = []
+        for a in ws["agents"]:
+            for ts, status, message in self.notifications.for_agent(a["id"]):
+                items.append((ts, status, message, a["name"]))
+        items.sort(key=lambda it: it[0], reverse=True)
+        return items
 
     # -- popup des notifications --------------------------------------------------------
 
