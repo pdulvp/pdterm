@@ -64,6 +64,8 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
 └────────────────────────────────────────────────────────┘
 ```
 
+<img width="1298" height="680" alt="image" src="https://github.com/user-attachments/assets/35b98fd0-73d7-45c5-b2ef-838557b6f050" />
+
 - **Tab** fait tourner le focus : espaces → agents → terminal ;
   depuis le terminal, **Maj+Tab** rend le focus à la liste des agents
   (c'est la seule touche que l'application garde dans le terminal).
