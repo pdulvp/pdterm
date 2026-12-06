@@ -207,6 +207,46 @@ class StoreTest(unittest.TestCase):
         s = self.store()
         self.assertIsNone(s.get("dev")["agents"][0]["schedule"])
 
+    def test_ids_attribues_et_uniques(self):
+        s = self.store()
+        s.add_workspace("a", self.dir)
+        s.add_workspace("b", self.dir)
+        s.add_agent("a", "x", "echo")
+        s.add_agent("a", "y", "echo")
+        ids = [s.get("a")["id"], s.get("b")["id"],
+               s.get("a")["agents"][0]["id"], s.get("a")["agents"][1]["id"]]
+        for i in ids:
+            self.assertTrue(i)
+        self.assertEqual(len(set(ids)), 4)
+
+    def test_ids_stables_au_renommage(self):
+        """Journaux et notifications se raccrochent à l'identifiant : un
+        renommage d'espace ou d'agent ne doit pas le changer."""
+        s = self.store()
+        s.add_workspace("dev", self.dir)
+        s.add_agent("dev", "build", "echo ok")
+        ws_id = s.get("dev")["id"]
+        ag_id = s.get("dev")["agents"][0]["id"]
+        s.rename_workspace("dev", "prod")
+        s.update_agent("prod", "build", "ci", "echo ok")
+        self.assertEqual(s.get("prod")["id"], ws_id)
+        self.assertEqual(s.get("prod")["agents"][0]["id"], ag_id)
+
+    def test_migration_ancienne_config_sans_ids(self):
+        """Une config écrite avant les identifiants en reçoit, posés
+        tout de suite sur disque pour rester stables ensuite."""
+        with open(self.path, "w") as f:
+            f.write('{"workspaces": [{"name": "dev", "path": "%s", '
+                    '"agents": [{"name": "vibe", "command": "vibe"}]}]}'
+                    % self.dir)
+        s = self.store()
+        ws_id = s.get("dev")["id"]
+        ag_id = s.get("dev")["agents"][0]["id"]
+        self.assertTrue(ws_id and ag_id)
+        s2 = self.store()  # les identifiants ont été persistés
+        self.assertEqual(s2.get("dev")["id"], ws_id)
+        self.assertEqual(s2.get("dev")["agents"][0]["id"], ag_id)
+
 
 if __name__ == "__main__":
     unittest.main()

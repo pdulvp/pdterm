@@ -3,11 +3,14 @@
 Un agent (ou n'importe quel processus de la machine) signale un
 événement par une requête sur le port d'écoute de pdterm :
 
-    curl "http://localhost:4747/?agent=build&status=OK&message=Everything%20looks%20good"
+    curl "http://localhost:4747/?agent=<id>&status=OK&message=Everything%20looks%20good"
 
-Le statut est ramené à 10 caractères (CRITICAL, WARNING, OK…), le
-message est libre. Les notifications sont gardées en mémoire, les 50
-dernières par agent, et consommées uniquement par l'interface.
+Le paramètre `agent` désigne l'identifiant stable de l'agent, exporté
+aux sessions dans PDTERM_AGENT_ID : une notification survit ainsi au
+renommage de l'agent. Le statut est ramené à 10 caractères (CRITICAL,
+WARNING, OK…), le message est libre. Les notifications sont gardées en
+mémoire, les 50 dernières par agent, et consommées uniquement par
+l'interface.
 """
 
 import os
@@ -29,7 +32,7 @@ KEEP_PER_AGENT = 50
 
 
 class NotificationHub:
-    """Notifications reçues, indexées par nom d'agent.
+    """Notifications reçues, indexées par identifiant d'agent.
 
     Fil d'écriture unique (le serveur HTTP), lecteurs multiples
     (l'interface) : tout accès passe par le verrou.
@@ -37,30 +40,31 @@ class NotificationHub:
 
     def __init__(self, keep=KEEP_PER_AGENT):
         self._lock = threading.Lock()
-        self._items = {}   # agent -> [(horodatage, statut, message)]
+        self._items = {}   # identifiant d'agent -> [(horodatage, statut, message)]
         self._keep = keep
 
-    def add(self, agent, status, message, timestamp=None):
+    def add(self, agent_id, status, message, timestamp=None):
         """Enregistre une notification pour un agent."""
         status = (status or "").strip().upper()[:STATUS_MAX] or DEFAULT_STATUS
         message = (message or "").strip()
         ts = timestamp if timestamp is not None else time.time()
         with self._lock:
-            items = self._items.setdefault(agent, [])
+            items = self._items.setdefault(agent_id, [])
             items.insert(0, (ts, status, message))
             del items[self._keep:]
 
-    def for_agent(self, agent):
+    def for_agent(self, agent_id):
         """Les notifications d'un agent, plus récentes d'abord."""
         with self._lock:
-            return list(self._items.get(agent, []))
+            return list(self._items.get(agent_id, []))
 
 
 class _Handler(BaseHTTPRequestHandler):
     """Requête GET ou POST : les paramètres deviennent une notification.
 
     Réponse minimale (204) : le client n'attend rien en retour. Les
-    paramètres attendus sont `agent` (requis), `status` et `message`.
+    paramètres attendus sont `agent` (requis, identifiant de l'agent),
+    `status` et `message`.
     """
 
     def _notify(self):

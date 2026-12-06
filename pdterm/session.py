@@ -33,16 +33,44 @@ def _sanitize(name):
     return re.sub(r"[^A-Za-z0-9._-]", "_", name) or "_"
 
 
-def launch_log_dir(ws_name, agent_name):
+def launch_log_dir(ws_id, agent_id):
     """Dossier des journaux de lancement d'un agent.
 
-    ~/.local/state/pdterm/logs/<espace>/<agent>, surchargeable par
-    XDG_STATE_HOME comme le veut la convention.
+    ~/.local/state/pdterm/logs/<id espace>/<id agent>, surchargeable par
+    XDG_STATE_HOME comme le veut la convention. Les dossiers sont
+    indexés par les identifiants stables du store : renommer un espace
+    ou un agent ne perd pas ses journaux.
     """
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
         "~/.local/state")
     return os.path.join(base, "pdterm", "logs",
-                        _sanitize(ws_name), _sanitize(agent_name))
+                        _sanitize(ws_id), _sanitize(agent_id))
+
+
+def migrate_log_dir(ws_id, ws_name, agent_id, agent_name):
+    """Rattache les anciens journaux nommés aux identifiants.
+
+    Les versions antérieures rangeaient les journaux par noms ; au
+    renommage, le contenu se perdait. Le dossier nommé est renommé une
+    fois pour toutes vers le dossier par identifiant.
+    """
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
+        "~/.local/state")
+    root = os.path.join(base, "pdterm", "logs")
+    old = os.path.join(root, _sanitize(ws_name), _sanitize(agent_name))
+    new = os.path.join(root, _sanitize(ws_id), _sanitize(agent_id))
+    if not os.path.isdir(old) or os.path.exists(new):
+        return
+    try:
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        os.rename(old, new)
+        # L'ancien dossier d'espace, désormais vide, disparaît.
+        try:
+            os.rmdir(os.path.dirname(old))
+        except OSError:
+            pass
+    except OSError:
+        pass
 
 
 def _prune_logs(directory, keep=KEEP_LAUNCHES):
@@ -64,13 +92,13 @@ def _prune_logs(directory, keep=KEEP_LAUNCHES):
                 pass
 
 
-def launch_exit_code(ws_name, agent_name, filename):
+def launch_exit_code(ws_id, agent_id, filename):
     """Code de sortie d'un lancement, ou None s'il est inconnu.
 
     Écrit par le fil surveillant le processus dans un fichier
     compagnon « <journal>.exit ».
     """
-    path = os.path.join(launch_log_dir(ws_name, agent_name),
+    path = os.path.join(launch_log_dir(ws_id, agent_id),
                         filename + ".exit")
     try:
         with open(path, "r", encoding="ascii") as f:
@@ -79,9 +107,9 @@ def launch_exit_code(ws_name, agent_name, filename):
         return None
 
 
-def list_launches(ws_name, agent_name, keep=KEEP_LAUNCHES):
+def list_launches(ws_id, agent_id, keep=KEEP_LAUNCHES):
     """Les `keep` derniers journaux d'un agent, plus récents d'abord."""
-    directory = launch_log_dir(ws_name, agent_name)
+    directory = launch_log_dir(ws_id, agent_id)
     try:
         logs = sorted(f for f in os.listdir(directory)
                       if f.endswith(".log"))
@@ -90,13 +118,13 @@ def list_launches(ws_name, agent_name, keep=KEEP_LAUNCHES):
     return list(reversed(logs))[:keep]
 
 
-def read_launch_tail(ws_name, agent_name, filename, nbytes=65536):
+def read_launch_tail(ws_id, agent_id, filename, nbytes=65536):
     """La fin d'un journal de lancement, décodée en texte.
 
     Les séquences d'échappement ANSI sont retirées : le journal brut
     du PTY n'est pas affichable tel quel dans l'interface.
     """
-    path = os.path.join(launch_log_dir(ws_name, agent_name), filename)
+    path = os.path.join(launch_log_dir(ws_id, agent_id), filename)
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -149,7 +177,8 @@ class Session:
     """
 
     def __init__(self, workspace_name, workspace_path, agent_name, command,
-                 cols=80, rows=24, cwd=None, extra_env=None, log_dir=None):
+                 cols=80, rows=24, cwd=None, extra_env=None, log_dir=None,
+                 workspace_id=None, agent_id=None):
         self.workspace_name = workspace_name
         self.workspace_path = workspace_path
         self.agent_name = agent_name
@@ -182,6 +211,12 @@ class Session:
             "PDTERM_WORKSPACE_PATH": workspace_path,
             "PDTERM_AGENT_NAME": agent_name,
         })
+        # Identifiants stables : une notification envoyée par l'agent
+        # cite l'identifiant, pas le nom, pour survivre aux renommages.
+        if workspace_id:
+            env["PDTERM_WORKSPACE_ID"] = workspace_id
+        if agent_id:
+            env["PDTERM_AGENT_ID"] = agent_id
         if extra_env:
             env.update(extra_env)
         # Commande absente du PATH hérité : repli sur le PATH du shell

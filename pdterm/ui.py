@@ -19,7 +19,7 @@ import time
 from . import vt
 from .notify import NotificationHub, start_notify_server  # noqa: E402
 from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
-                      list_launches, read_launch_tail)
+                      list_launches, migrate_log_dir, read_launch_tail)
 
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
@@ -227,6 +227,11 @@ class App:
         s = self.stdscr
         if not self.store.names():
             self._add_workspace(initial=True)
+        # Journaux d'avant les identifiants : rangés une fois pour toutes
+        # dans les dossiers par identifiant.
+        for ws in self.store.workspaces:
+            for a in ws["agents"]:
+                migrate_log_dir(ws["id"], ws["name"], a["id"], a["name"])
         # Écoute des notifications d'agents : sans port libre, la
         # fonctionnalité est simplement absente, le reste marche.
         self.notify_server, self.notify_port = start_notify_server(
@@ -727,8 +732,10 @@ class App:
             return
         ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
-            launches = list_launches(self.selected_ws or "",
-                                     self.selected_agent or "")
+            ws = self._ws()
+            agent = self._scheduled_agent()
+            launches = (list_launches(ws["id"], agent["id"])
+                        if ws and agent else [])
             idx = my - ly - 1
             if 0 <= idx < len(launches):
                 self.launch_sel = launches[idx]
@@ -830,14 +837,15 @@ class App:
         env = dict(notify_env)
         env.update(agent.get("env") or {})
         try:
-            self.sessions[key] = Session(ws["name"], ws["path"],
-                                         agent["name"], agent["command"],
-                                         cols=w, rows=h,
-                                         cwd=os.path.expanduser(
-                                             agent.get("cwd") or ""),
-                                         extra_env=env,
-                                         log_dir=launch_log_dir(
-                                             ws["name"], agent["name"]))
+            # Journaux et notifications se raccrochent aux identifiants
+            # stables : renommer l'espace ou l'agent ne perd rien.
+            self.sessions[key] = Session(
+                ws["name"], ws["path"], agent["name"], agent["command"],
+                cols=w, rows=h,
+                cwd=os.path.expanduser(agent.get("cwd") or ""),
+                extra_env=env,
+                log_dir=launch_log_dir(ws["id"], agent["id"]),
+                workspace_id=ws["id"], agent_id=agent["id"])
         except OSError as e:
             self._say("démarrage impossible : %s" % e)
             return False
@@ -1688,7 +1696,8 @@ class App:
                               "Sélectionnez un agent ([Entrée] dans la liste)",
                               curses.A_DIM)
             return
-        launches = list_launches(self.selected_ws, self.selected_agent)
+        ws = self._ws()
+        launches = list_launches(ws["id"], agent["id"]) if ws else []
         if launches and self.launch_sel not in launches:
             self.launch_sel = launches[0]
         if not launches:
@@ -1709,8 +1718,7 @@ class App:
             label = self._launch_label(name)
             # Étiquette du code de sortie : OK (vert), KO (rouge),
             # ? (gris) si inconnu — pdterm interrompu pendant la session.
-            code = launch_exit_code(self.selected_ws, self.selected_agent,
-                                    name)
+            code = launch_exit_code(ws["id"], agent["id"], name)
             if code is None:
                 tag, tag_attr = "?", curses.A_DIM
             elif code == 0:
@@ -1747,8 +1755,7 @@ class App:
                           orange)
         text = ""
         if self.launch_sel:
-            text = _strip_ansi(read_launch_tail(self.selected_ws,
-                                                self.selected_agent,
+            text = _strip_ansi(read_launch_tail(ws["id"], agent["id"],
                                                 self.launch_sel))
         lines = text.split("\n")[-(jh - 1):] if text else []
         for i, line in enumerate(lines):
@@ -1770,7 +1777,10 @@ class App:
                           "─" * max(0, w - len(title)), orange)
         if self.selected_agent is None:
             return
-        items = self.notifications.for_agent(self.selected_agent)
+        # La notification cite l'identifiant stable de l'agent : un
+        # renommage ne la perd pas.
+        agent = self._scheduled_agent()
+        items = self.notifications.for_agent(agent["id"]) if agent else []
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
             return

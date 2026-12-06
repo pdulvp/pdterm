@@ -1,9 +1,13 @@
 """Persistance des workspaces et des agents dans un fichier JSON.
 
-Un workspace est un nom et un dossier ; il porte une liste d'agents,
-chaque agent étant un nom et une ligne de commande. Les agents sont
-persistés mais ne sont jamais démarrés automatiquement : leur démarrage
-est une action explicite de l'utilisateur.
+Un workspace est un nom, un identifiant stable et un dossier ; il porte
+une liste d'agents, chaque agent étant un nom, un identifiant stable et
+une ligne de commande. L'identifiant ne change jamais au renommage :
+journaux de lancement et notifications se raccrochent à lui, si bien
+que renommer un agent ou un espace ne perd aucun contenu.
+
+Les agents sont persistés mais ne sont jamais démarrés automatiquement :
+leur démarrage est une action explicite de l'utilisateur.
 
 L'emplacement par défaut est ~/.config/pdterm/config.json, surchargeable
 par la variable d'environnement PDTERM_CONFIG.
@@ -11,6 +15,12 @@ par la variable d'environnement PDTERM_CONFIG.
 
 import json
 import os
+import uuid
+
+
+def _new_id():
+    """Identifiant court, en hexadécimal, suffisant à l'échelle locale."""
+    return uuid.uuid4().hex[:8]
 
 
 def default_config_path():
@@ -33,6 +43,7 @@ class Store:
     # -- chargement et sauvegarde -------------------------------------------
 
     def _load(self):
+        migrated = False
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -58,15 +69,35 @@ class Store:
                 for a in ws.get("agents", []):
                     if isinstance(a, dict) and a.get("name") and a.get("command"):
                         agents.append({
+                            "id": a.get("id") or self._unused_id(),
                             "name": a["name"],
                             "command": a["command"],
                             "cwd": a.get("cwd") or None,
                             "env": a.get("env") or None,
                             "schedule": self._load_schedule(a.get("schedule")),
                         })
+                        if not a.get("id"):
+                            migrated = True
                 self.workspaces.append(
-                    {"name": name, "path": path, "agents": agents}
+                    {"id": ws.get("id") or self._unused_id(),
+                     "name": name, "path": path, "agents": agents}
                 )
+                if not ws.get("id"):
+                    migrated = True
+        if migrated:
+            # Migration d'un ancien fichier sans identifiants : posés
+            # tout de suite pour rester stables d'un lancement à l'autre.
+            self._save()
+
+    def _unused_id(self):
+        """Identifiant absent de tous les espaces et agents connus."""
+        taken = {ws["id"] for ws in self.workspaces}
+        for ws in self.workspaces:
+            taken.update(a["id"] for a in ws["agents"])
+        while True:
+            i = _new_id()
+            if i not in taken:
+                return i
 
     def _save(self):
         directory = os.path.dirname(self.path)
@@ -146,7 +177,9 @@ class Store:
             raise ValueError("dossier introuvable : %s" % path)
         if self.get(name):
             raise ValueError("un workspace nommé « %s » existe déjà" % name)
-        self.workspaces.append({"name": name, "path": path, "agents": []})
+        self.workspaces.append(
+            {"id": self._unused_id(), "name": name, "path": path,
+             "agents": []})
         self._save()
 
     def remove_workspace(self, name):
@@ -246,6 +279,7 @@ class Store:
             if a["name"] == agent_name:
                 raise ValueError("un agent nommé « %s » existe déjà" % agent_name)
         ws["agents"].append({
+            "id": self._unused_id(),
             "name": agent_name,
             "command": command,
             "cwd": cwd or None,

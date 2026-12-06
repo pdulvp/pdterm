@@ -46,6 +46,20 @@ class SessionTest(unittest.TestCase):
         finally:
             s.kill()
 
+    def test_env_identifiants(self):
+        """Les identifiants stables sont exportés aux sessions : les
+        notifications des agents les citent au lieu du nom."""
+        s = Session("monws", self.dir, "agent1",
+                    "echo $PDTERM_WORKSPACE_ID/$PDTERM_AGENT_ID",
+                    cols=60, rows=10, workspace_id="wsid12",
+                    agent_id="agid34")
+        try:
+            self.assertTrue(wait_for(
+                lambda: any("wsid12/agid34" in "".join(c[0] for c in row)
+                            for row in s.emulator.grid)))
+        finally:
+            s.kill()
+
     def test_cwd_and_extra_env(self):
         other = tempfile.mkdtemp()
         s = Session("monws", self.dir, "agent1",
