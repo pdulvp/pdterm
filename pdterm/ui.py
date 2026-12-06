@@ -1554,9 +1554,13 @@ class App:
 
     # Frames du spinner affiché à côté d'un agent qui travaille : sortie
     # récente ou CPU actif (Session.is_busy). Tourné par l'horloge, la
-    # boucle de dessin (~12 i/s) suffit à l'animer.
+    # boucle de dessin (~12 i/s) suffit à l'animer ; cinq images par
+    # seconde pour que la cellule réécrite à chaque frame (transition
+    # de couleurs complète dans le terminal hôte) scintille le moins
+    # possible — un tour complet en deux secondes.
     SPINNER = ("\u280b\u2819\u2839\u2838\u283c\u2834"
                "\u2826\u2827\u2807\u280f")
+    SPINNER_FPS = 5
 
     def _agent_badge(self, name):
         sess = self.sessions.get((self.selected_ws, name))
@@ -1564,7 +1568,8 @@ class App:
             return " "
         if sess.is_running():
             if sess.is_busy():
-                frame = int(time.monotonic() * 8) % len(self.SPINNER)
+                frame = (int(time.monotonic() * self.SPINNER_FPS)
+                         % len(self.SPINNER))
                 return self.SPINNER[frame]
             return "\u25cf"     # ● en cours, au repos
         return "\u00d7"         # × terminé
