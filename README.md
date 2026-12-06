@@ -31,6 +31,23 @@ dans `~/.local/bin` ou via nvm restent ainsi accessibles.
 python3 -m pdterm --config /chemin/vers/config.json
 ```
 
+## Installation sans droits administrateur
+
+`./build.sh` assemble toute l'application dans **un seul fichier
+exécutable**, un zipapp Python : `build/pdterm-<version>.pyz`. Aucune
+installation n'est nécessaire — le fichier se copie où l'on veut et se
+lance directement :
+
+```bash
+cp build/pdterm-*.pyz ~/.local/bin/pdterm && chmod +x ~/.local/bin/pdterm
+pdterm
+```
+
+Le même script produit `build-win/pdterm-<version>.zip` pour Windows
+(lanceur `pdt.bat` et notice inclus ; le module `windows-curses` est
+requis). `./build.sh` sert aussi de commande de build de `prel`.
+
+
 ## Interface
 
 ```
