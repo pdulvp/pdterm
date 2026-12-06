@@ -1215,13 +1215,28 @@ class App:
         title = "Nouvel espace de travail"
         if initial and not self.store.names():
             title += " (obligatoire pour commencer)"
-        path = self._prompt(title + " — dossier",
-                            hint="chemin du dossier, ex. /mnt/Data/Works/projet")
-        if path is None:
+
+        def validate(vals):
+            name = vals[0][0].strip()
+            path = vals[1][0].strip()
+            if not name:
+                return ("le nom est requis", None)
+            if self.store.get(name):
+                return ("un espace nommé « %s » existe déjà" % name, None)
+            if not path:
+                return ("le dossier est requis", None)
+            if not os.path.isdir(os.path.abspath(os.path.expanduser(path))):
+                return ("dossier introuvable : %s" % path, None)
+            return (None, (name, path))
+
+        # Formulaire à deux champs, comme les réglages d'agent : le
+        # collage y passe par la gestion des presses bracketed, là où
+        # l'ancienne invite mono-champ validait sur une fin de ligne
+        # collée (chemin copié avec son retour à la ligne).
+        res = self._form(title, ["Nom", "Dossier"], ["", ""], validate)
+        if res is None:
             return
-        name = self._prompt(title + " — nom", hint="nom court unique")
-        if name is None:
-            return
+        name, path = res
         try:
             self.store.add_workspace(name, path)
         except ValueError as e:
