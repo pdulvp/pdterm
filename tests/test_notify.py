@@ -47,6 +47,18 @@ class TestHub(unittest.TestCase):
         self.assertEqual([m for _, _, m in hub.for_agent("a")], ["pour a"])
         self.assertEqual(hub.for_agent("inconnu"), [])
 
+    def test_rappel_a_chaque_notification(self):
+        """Le rappel reçoit (identifiant, horodatage, statut, message)."""
+        recus = []
+        hub = NotificationHub(on_add=lambda *args: recus.append(args))
+        hub.add("ag", "OK", "pop-up", timestamp=42)
+        self.assertEqual(recus, [("ag", 42, "OK", "pop-up")])
+        # Un rappel fautif ne doit pas casser l'enregistrement.
+        hub = NotificationHub(on_add=lambda *args: 1 / 0)
+        hub.add("ag", "OK", "quand même")
+        self.assertEqual([m for _, _, m in hub.for_agent("ag")],
+                         ["quand même"])
+
 
 class TestServeur(unittest.TestCase):
     def setUp(self):

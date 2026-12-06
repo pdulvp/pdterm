@@ -38,10 +38,13 @@ class NotificationHub:
     (l'interface) : tout accès passe par le verrou.
     """
 
-    def __init__(self, keep=KEEP_PER_AGENT):
+    def __init__(self, keep=KEEP_PER_AGENT, on_add=None):
         self._lock = threading.Lock()
         self._items = {}   # identifiant d'agent -> [(horodatage, statut, message)]
         self._keep = keep
+        # Prévenu à chaque notification reçue (fil du serveur HTTP) :
+        # l'interface y branche sa file de popups.
+        self.on_add = on_add
 
     def add(self, agent_id, status, message, timestamp=None):
         """Enregistre une notification pour un agent."""
@@ -52,6 +55,11 @@ class NotificationHub:
             items = self._items.setdefault(agent_id, [])
             items.insert(0, (ts, status, message))
             del items[self._keep:]
+        if self.on_add is not None:
+            try:
+                self.on_add(agent_id, ts, status, message)
+            except Exception:
+                pass
 
     def for_agent(self, agent_id):
         """Les notifications d'un agent, plus récentes d'abord."""

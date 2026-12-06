@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from collections import deque
 
 from . import vt
 from .notify import NotificationHub, start_notify_server  # noqa: E402
@@ -182,9 +183,17 @@ class App:
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
         self.launch_sel = None      # lancement affiché dans l'historique
-        self.notifications = NotificationHub()
+        # File des popups de notifications (remplie par le fil du
+        # serveur HTTP via le rappel du hub) : deque.append y est
+        # atomique.
+        self.popup_queue = deque(maxlen=10)
+        self.notifications = NotificationHub(on_add=self._on_notification)
         self.notify_server = None
         self.notify_port = None
+        # Popup affiché, une notification à la fois, cinq secondes :
+        # (échéance, id agent, horodatage, statut, message) — l'échéance
+        # vit sur l'horloge monotone.
+        self.popup = None
 
     # -- cycle de vie ------------------------------------------------------------
 
@@ -1487,6 +1496,7 @@ class App:
         lay = self._layout()
         self._buttons = []
         self._panel_buttons = []
+        self._tick_popup()
         self._draw_panel(lay["ws"], "Espaces", self.store.names(),
                          self.ws_cursor, self.selected_ws,
                          self.focus == "workspaces", self._ws_badge,
@@ -1502,6 +1512,7 @@ class App:
         self._draw_terminal(lay["term"])
         self._draw_separator(lay)
         self._draw_status(lay)
+        self._draw_popup(lay)
         s.refresh()
 
     def _ws_badge(self, name):
@@ -1789,6 +1800,68 @@ class App:
                 time.strftime("%H:%M:%S", time.localtime(ts)), status,
                 message)
             self._safe_addstr(s, y + 1 + i, x, line[:w])
+
+    # -- popup des notifications --------------------------------------------------------
+
+    # Durée d'affichage d'un popup de notification.
+    POPUP_DELAY = 5.0
+
+    def _agent_by_id(self, agent_id):
+        """L'agent portant cet identifiant, quel que soit son espace."""
+        for ws in self.store.workspaces:
+            for a in ws["agents"]:
+                if a["id"] == agent_id:
+                    return a
+        return None
+
+    def _on_notification(self, agent_id, ts, status, message):
+        """Rappel du hub, depuis le fil du serveur HTTP : la
+        notification rejoint la file des popups."""
+        self.popup_queue.append((agent_id, ts, status, message))
+
+    def _tick_popup(self):
+        """Retire le popup expiré, puis affiche le suivant de la file.
+
+        Une seule notification à la fois : les suivantes attendent leur
+        tour, les plus anciennes abandonnées si la file déborde.
+        """
+        now = time.monotonic()
+        if self.popup is not None and now >= self.popup[0]:
+            self.popup = None
+        if self.popup is None and self.popup_queue:
+            agent_id, ts, status, message = self.popup_queue.popleft()
+            self.popup = (now + self.POPUP_DELAY,
+                          agent_id, ts, status, message)
+
+    def _draw_popup(self, lay):
+        """Popup d'une notification reçue, en bas à droite.
+
+        Dessiné en dernier, par-dessus tout — terminal compris — et la
+        frame suivante repeint l'écran : aucune trace après expiration.
+        """
+        if self.popup is None:
+            return
+        _, agent_id, ts, status, message = self.popup
+        s = self.stdscr
+        rows, cols = s.getmaxyx()
+        if rows < 6 or cols < 24:
+            return
+        agent = self._agent_by_id(agent_id)
+        name = agent["name"] if agent else agent_id
+        l1 = " %s  %s %s" % (name,
+                             time.strftime("%H:%M:%S", time.localtime(ts)),
+                             status)
+        w = min(max(len(l1) + 1, len(message) + 2),
+                max(24, cols // 2))
+        x = cols - w - 1
+        y = rows - 4
+        orange = self._ui_orange_attr()
+        title = " NOTIFICATION "
+        self._safe_addstr(s, y, x, title, orange)
+        self._safe_addstr(s, y, x + len(title), "─" * (w - len(title)),
+                          orange)
+        self._safe_addstr(s, y + 1, x, l1[:w].ljust(w))
+        self._safe_addstr(s, y + 2, x, (" %s" % message)[:w].ljust(w))
 
     def _norm_selection(self):
         if not self.selection:
