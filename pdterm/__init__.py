@@ -5,4 +5,4 @@ workspaces sont des dossiers nommés, les agents des terminaux persistants
 lancés dans un PTY et rendus par un émulateur de terminal interne.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
