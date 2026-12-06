@@ -115,6 +115,9 @@ Chaque agent est lancé avec :
 - `PDTERM_WORKSPACE_NAME` — nom de l'espace de travail ;
 - `PDTERM_WORKSPACE_PATH` — chemin du dossier ;
 - `PDTERM_AGENT_NAME` — nom de l'agent ;
+- `PDTERM_WORKSPACE_ID` et `PDTERM_AGENT_ID` — identifiants stables de
+  l'espace et de l'agent : une notification qui les cite survit aux
+  renommages, contrairement aux noms ;
 - `TERM=xterm-256color`, `COLORTERM=truecolor` ;
 - les affectations saisies dans le champ **Env** du formulaire d'agent.
 
