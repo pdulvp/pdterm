@@ -771,7 +771,7 @@ class App:
                     self._start_agent()
                 elif action == "stop":
                     self._stop_agent()
-                elif action in ("sched_add", "sched_edit"):
+                elif action == "sched_edit":
                     self._edit_schedule()
                 elif action == "sched_del":
                     self._delete_schedule()
@@ -1852,8 +1852,11 @@ class App:
         by = y + h - 1
         self._safe_addstr(s, by, x, " " * w)
         bx = x + 1
-        for label, action in (("Ajouter", "sched_add"),
-                              ("Régler", "sched_edit"),
+        # Deux boutons seulement : Régler ouvre le formulaire (creation
+        # comme modification), Supprimer retire la planification. Trois
+        # boutons ne tiennent pas dans la largeur du panneau, et
+        # Supprimer — dessiné en dernier — était alors perdu.
+        for label, action in (("Régler", "sched_edit"),
                               ("Supprimer", "sched_del")):
             text = "[%s]" % label
             if bx + len(text) > x + w:
