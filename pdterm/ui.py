@@ -197,6 +197,9 @@ class App:
         # lignes à défilement nul).
         self.launch_scroll = 0
         self.journal_scroll = 0
+        # Repli des lignes du journal à la largeur du panneau ([w]) :
+        # inactif par défaut, les lignes trop longues sont tronquées.
+        self.journal_wrap = False
         # File des popups de notifications (remplie par le fil du
         # serveur HTTP via le rappel du hub) : deque.append y est
         # atomique.
@@ -360,6 +363,12 @@ class App:
             return None
         return self.sessions.get((self.selected_ws, self.selected_agent))
 
+    def _journal_view_visible(self):
+        """Vrai si la vue historique (et son journal) est affichée :
+        l'agent sélectionné n'a pas de session en cours."""
+        sess = self._current_session()
+        return sess is None or not sess.is_running()
+
     def _term_size(self):
         lay = self._layout()
         _, _, w, h = lay["term"]
@@ -454,6 +463,10 @@ class App:
             if isinstance(ch, int) and ch == curses.KEY_BTAB:
                 self.focus = "agents"
                 return
+            # Agent arrêté : [w] bascule le repli du journal.
+            if ch == "w" and self._journal_view_visible():
+                self.journal_wrap = not self.journal_wrap
+                return
             self._terminal_key(ch)
             return
         # Séquence d'échappement non traduite hors terminal : ignorée.
@@ -461,6 +474,12 @@ class App:
             return
         # Hors terminal, Ctrl+C et Ctrl+Z sont volontairement ignorés.
         if isinstance(ch, str) and ch in "\x03\x1a":
+            return
+        # Bascule du repli du journal ([w]) dès que la vue historique
+        # est affichée (agent arrêté ou aucun agent), quel que soit le
+        # focus ; un agent en cours reçoit la lettre normalement.
+        if ch == "w" and self._journal_view_visible():
+            self.journal_wrap = not self.journal_wrap
             return
         if ch == "\t":
             self.focus = {"workspaces": "agents", "agents": "terminal",
@@ -598,7 +617,8 @@ class App:
             if ch in ("s", "S", "\r", "\n") or ch == curses.KEY_ENTER:
                 self._start_agent()
             else:
-                self._say("agent arrêté — [s] ou Entrée démarre")
+                self._say("agent arrêté — [s] ou Entrée démarre, "
+                          "[w] repli du journal")
             return
         self.scroll_offset = 0
         self.selection = None
@@ -1786,6 +1806,24 @@ class App:
                 pass
         return filename
 
+    @staticmethod
+    def _wrap_lines(lines, width):
+        """Repli des lignes à `width` colonnes, à coupure aux espaces.
+
+        Un mot plus long que la largeur est coupé brutalement ; les
+        lignes déjà assez courtes passent inchangées.
+        """
+        out = []
+        for line in lines:
+            while len(line) > width:
+                cut = line.rfind(" ", 1, width + 1)
+                if cut == -1:
+                    cut = width
+                out.append(line[:cut].rstrip(" "))
+                line = line[cut:].lstrip(" ")
+            out.append(line)
+        return out
+
     def _history_rects(self, rect):
         """Deux panneaux dans la zone terminal : liste en haut, journal
         en bas."""
@@ -1901,12 +1939,18 @@ class App:
                                                 self.launch_sel[1],
                                                 nbytes=JOURNAL_TAIL_BYTES))
         lines = text.split("\n") if text else []
+        # Repli optionnel ([w]) : la fenêtre de défilement compte alors
+        # des lignes repliées, l'offset depuis le bas garde son sens.
+        if self.journal_wrap:
+            lines = self._wrap_lines(lines, max(4, jw - 2))
         # Défilement du journal : offset en lignes depuis le bas ; les
         # dernières lignes restent visibles à offset nul.
         self.journal_scroll = max(0, min(self.journal_scroll,
                                          max(0, len(lines) - (jh - 1))))
         if self.journal_scroll:
             label += " (−%d lignes)" % self.journal_scroll
+        if self.journal_wrap:
+            label += " (repli)"
         head = " JOURNAL %s " % label
         self._safe_addstr(s, jy, jx, head[:jw], orange)
         self._safe_addstr(s, jy, jx + len(head), "─" * max(0, jw - len(head)),
