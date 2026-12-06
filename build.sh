@@ -11,7 +11,6 @@
 set -e
 cd "$(dirname "$0")"
 VERSION=$(cat VERSION)
-echo "__version__ =  \"$VERSION\"" > pdterm/__init__.py
 
 # Mise à plat des seuls .py (pas de __pycache__) : le zipapp copie
 # l'arborescence telle quelle. La licence voyage dans le fichier unique.
@@ -20,6 +19,11 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/pdterm"
 cp pdterm/*.py "$STAGE/pdterm/"
 cp LICENSE "$STAGE/"
+
+# La version du fichier VERSION est injectée dans la copie embarquée
+# de __init__.py : le fichier du dépôt n'est pas touché
+sed "s/^__version__ = .*/__version__ = \"$VERSION\"/" \
+    pdterm/__init__.py > "$STAGE/pdterm/__init__.py"
 
 mkdir -p build
 python3 -m zipapp "$STAGE" -o "build/pdterm-$VERSION.pyz" \
