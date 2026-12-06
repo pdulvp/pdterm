@@ -13,11 +13,12 @@ cd "$(dirname "$0")"
 VERSION=$(cat VERSION)
 
 # Mise à plat des seuls .py (pas de __pycache__) : le zipapp copie
-# l'arborescence telle quelle.
+# l'arborescence telle quelle. La licence voyage dans le fichier unique.
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/pdterm"
 cp pdterm/*.py "$STAGE/pdterm/"
+cp LICENSE "$STAGE/"
 
 mkdir -p build
 python3 -m zipapp "$STAGE" -o "build/pdterm-$VERSION.pyz" \
@@ -50,7 +51,7 @@ stage, version = sys.argv[1], sys.argv[2]
 out = "build-win/pdterm-%s.zip" % version
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for name in ("pdterm-%s.pyz" % version, "pdt.bat",
-                 "LISEZMOI-Windows.txt"):
+                 "LISEZMOI-Windows.txt", "LICENSE"):
         z.write(os.path.join(stage, name), name)
 print(out)
 EOF

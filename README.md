@@ -133,3 +133,9 @@ Chaque agent est lancé avec :
   agents (nom + commande) persistent, comme les onglets d'un terminal.
 - Les couleurs truecolor sont ramenées à la palette du terminal hôte
   (256 puis 8/16 couleurs) — c'est l'émulateur qui décide, pas l'agent.
+
+## Licence
+
+MIT — voir le fichier `LICENSE`. La licence est embarquée dans
+l'application distribuée : à la racine du `.pyz` et dans le zip
+Windows.
