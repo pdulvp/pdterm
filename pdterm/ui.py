@@ -333,7 +333,11 @@ class App:
         # Colonne de séparation entre les panneaux et le terminal, si la
         # place le permet.
         sep = 1 if cols > left + 20 else 0
-        h_top = max(3, (rows - 1) // 2)
+        # La section espaces n'occupe que ce que sa liste demande :
+        # titre plus une ligne par espace, avec une marge — les agents,
+        # plus nombreux en pratique, héritent de la place libérée. La
+        # moitié de l'écran reste le plafond.
+        h_top = max(3, min(len(self.store.names()) + 2, (rows - 1) // 2))
         # Section planification sous les agents ; masquée si l'écran
         # est trop bas pour garder trois lignes d'agents.
         sched_h = 4 if rows - 1 - h_top >= 7 else 0
