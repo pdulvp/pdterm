@@ -2288,7 +2288,8 @@ class App:
         self._safe_addstr(s, ty, tx + len(title),
                           "─" * max(0, bx - tx - len(title)), orange)
         self._safe_addstr(s, ty, bx, btn,
-                          0 if self.selection else curses.A_DIM)
+                          self._ui_attr() | (0 if self.selection
+                                             else curses.A_DIM))
         self._term_button = (bx, tx + tw)
         with sess.view() as emu:
             lines = emu.visible_lines(self.scroll_offset)
