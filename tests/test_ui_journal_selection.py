@@ -169,6 +169,35 @@ class TestSelectionJournal(unittest.TestCase):
                          lignes[16][2:] + "\n" + lignes[17][:7])
         self.copie_systeme.assert_called_once_with(self.app.clipboard)
 
+    def test_c_recopie_la_selection_du_journal(self):
+        mx, my = self.point(2, 1)
+        self.souris(mx, my, curses.BUTTON1_PRESSED)
+        mx, my = self.point(6, 2)
+        self.souris(mx, my, curses.REPORT_MOUSE_POSITION)
+        self.souris(mx, my, curses.BUTTON1_RELEASED)
+        attendu = self.app.clipboard
+        self.copie_systeme.reset_mock()
+        self.app.clipboard = ""
+        self.app._handle_key("c")
+        # Le presse-papiers interne et le presse-papiers système
+        # recevront de nouveau le texte de la surbrillance.
+        self.assertEqual(self.app.clipboard, attendu)
+        self.copie_systeme.assert_called_once_with(attendu)
+
+    def test_c_avec_selection_vide_copie_le_chemin(self):
+        jy, jx, _, _ = self.panneau()
+        self.app.jsel = ((0, 0), (0, 0))
+        self.app._journal_lines = [""]
+        self.app._handle_key("c")
+        # Zone blanche : pas d'écrasement du presse-papiers, la copie
+        # du chemin du journal prend le relais.
+        self.assertTrue(self.app.clipboard.endswith(".log"))
+
+    def test_c_sans_selection_copie_le_chemin(self):
+        self.app._handle_key("c")
+        self.assertTrue(self.app.clipboard.endswith(".log"))
+        self.copie_systeme.assert_called_once_with(self.app.clipboard)
+
     def test_la_molette_pendant_le_glisser_defile_sans_casser(self):
         mx, my = self.point(2, 1)
         self.souris(mx, my, curses.BUTTON1_PRESSED)

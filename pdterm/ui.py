@@ -556,6 +556,16 @@ class App:
             if ch == curses.KEY_RESIZE:
                 self._on_resize()
                 return
+        # [c] avec une sélection du journal active : recopie le texte
+        # sélectionné, utile quand la copie du relâchement n'a pas été
+        # honorée par le terminal hôte. Un texte vide (zone blanche)
+        # laisse la place à la copie du chemin au lieu d'écraser le
+        # presse-papiers interne. Dans le terminal d'un agent en cours,
+        # la lettre part vers le PTY comme n'importe quelle autre.
+        if ch == "c" and self.jsel is not None \
+                and self._journal_selection_text():
+            self._copy_journal_selection()
+            return
         # Le terminal a le focus : tout part vers le PTY, Ctrl+C et
         # Ctrl+Z compris — c'est le seul endroit où ils sont actifs.
         # Maj+Tab est la seule touche gardée par l'application : elle
@@ -1339,6 +1349,9 @@ class App:
         if old is not None:
             old.kill()
             del self.sessions[key]
+        # La vue historique disparaît : une sélection du journal ne
+        # doit pas survivre, [c] doit de nouveau transmettre la lettre.
+        self.jsel = None
         w, h = self._term_size()
         # Le port effectif de notification est exporté aux agents (une
         # variable d'environnement posée dans les réglages a priorité).
