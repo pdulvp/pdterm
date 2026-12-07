@@ -1162,28 +1162,37 @@ class App:
         la position du pointeur suffit, aucune notion de focus. Le
         journal se sélectionne comme le terminal : pression qui ancre,
         glisser qui étend, clic rapide qui efface — le relâchement est
-        traité en amont, dans _handle_mouse. Un mouvement seul n'a
-        d'effet que pendant un glisser du journal engagé ; ailleurs, il
-        ne fait rien. Un clic dans le panneau des notifications ne fait
-        rien pour l'instant — la notification n'y est pas interactive.
+        traité en amont, dans _handle_mouse. Un mouvement seul ancre la
+        sélection dans le panneau (pression absorbée par ncurses),
+        l'étend ensuite, et ne fait rien ailleurs. Un clic dans le
+        panneau des notifications ne fait rien pour l'instant — la
+        notification n'y est pas interactive.
         """
         lay = self._layout()
         lstr, nstr, logr = self._history_panels(lay["term"])
         if self._motion_seule(bstate):
-            if self.jsel is not None:
-                jy, jx, jw, jh = logr
-                row = my - (jy + 1)
-                if jx <= mx < jx + jw and row < 0:
-                    # Au-dessus du panneau : défile vers les lignes
-                    # plus anciennes et étend par là (voir _autoscroll).
-                    self._drag_dir = -1
-                elif jx <= mx < jx + jw and row >= jh - 1:
-                    # En dessous : défile vers les lignes plus récentes.
-                    self._drag_dir = 1
-                else:
-                    self._drag_dir = 0
-                    if jx <= mx < jx + jw and jy <= my < jy + jh:
-                        self._journal_extend(mx, my)
+            jy, jx, jw, jh = logr
+            if self.jsel is None:
+                # La pression peut être absorbée par ncurses
+                # (mouvement arrivé dans les 200 ms de mouseinterval) :
+                # le premier mouvement ancre la sélection, comme dans
+                # le terminal. Hors du panneau, un mouvement sans
+                # sélection ne fait rien.
+                if jx <= mx < jx + jw and jy <= my < jy + jh:
+                    self._journal_anchor(mx, my)
+                return
+            row = my - (jy + 1)
+            if jx <= mx < jx + jw and row < 0:
+                # Au-dessus du panneau : défile vers les lignes plus
+                # anciennes et étend par là (voir _autoscroll).
+                self._drag_dir = -1
+            elif jx <= mx < jx + jw and row >= jh - 1:
+                # En dessous : défile vers les lignes plus récentes.
+                self._drag_dir = 1
+            else:
+                self._drag_dir = 0
+                if jx <= mx < jx + jw and jy <= my < jy + jh:
+                    self._journal_extend(mx, my)
             return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:

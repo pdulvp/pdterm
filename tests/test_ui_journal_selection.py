@@ -150,6 +150,25 @@ class TestSelectionJournal(unittest.TestCase):
         self.souris(mx, my, curses.BUTTON1_PRESSED)
         self.assertEqual(self.app.jsel, ((4, 18), (4, 18)))
 
+    def test_le_premier_mouvement_ancre_la_selection(self):
+        # Pression absorbée par ncurses : seul le mouvement arrive.
+        mx, my = self.point(2, 1)
+        self.souris(mx, my, curses.REPORT_MOUSE_POSITION)
+        self.assertEqual(self.app.jsel, ((2, 16), (2, 16)))
+
+    def test_le_glisser_sans_pression_copie(self):
+        # Pression absorbée : seuls le mouvement et le relâchement
+        # arrivent ; le glisser doit quand même copier.
+        mx, my = self.point(2, 1)
+        self.souris(mx, my, curses.REPORT_MOUSE_POSITION)
+        mx, my = self.point(6, 2)
+        self.souris(mx, my, curses.REPORT_MOUSE_POSITION)
+        self.souris(mx, my, curses.BUTTON1_RELEASED)
+        lignes = self.app._journal_lines
+        self.assertEqual(self.app.clipboard,
+                         lignes[16][2:] + "\n" + lignes[17][:7])
+        self.copie_systeme.assert_called_once_with(self.app.clipboard)
+
     def test_la_molette_pendant_le_glisser_defile_sans_casser(self):
         mx, my = self.point(2, 1)
         self.souris(mx, my, curses.BUTTON1_PRESSED)
