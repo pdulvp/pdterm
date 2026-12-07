@@ -209,6 +209,13 @@ class App:
         # Repli des lignes du journal à la largeur du panneau ([w]) :
         # inactif par défaut, les lignes trop longues sont tronquées.
         self.journal_wrap = False
+        # Sélection du journal (vue historique) : ((colonne, ligne),
+        # (colonne, ligne)), la ligne comptée depuis le haut du texte —
+        # elle survit ainsi au défilement. Dernier état tracé :
+        # lignes (après repli éventuel) et rectangle du panneau.
+        self.jsel = None
+        self._journal_lines = []
+        self._journal_rect = None
         # File des popups de notifications (remplie par le fil du
         # serveur HTTP via le rappel du hub) : deque.append y est
         # atomique.
@@ -578,6 +585,9 @@ class App:
         # focus ; un agent en cours reçoit la lettre normalement.
         if ch == "w" and self._journal_view_visible():
             self.journal_wrap = not self.journal_wrap
+            # Le repli renumérote les lignes : la sélection ne veut
+            # plus rien dire.
+            self.jsel = None
             return
         # Copie du chemin du journal sélectionné ([c]), même condition.
         if ch == "c" and self._journal_view_visible() and self.launch_sel:
@@ -768,15 +778,24 @@ class App:
         # qu'aux boutons et à la molette, et un glisser qui les traverse
         # ne doit ni cliquer ni sélectionner.
         if self._motion_seule(bstate):
-            self._click_terminal(mx, my, bstate)
+            # Glisser en cours : la barre d'état, sous le terminal ou
+            # sous le journal, vaut « pointeur en dessous de la zone »
+            # au lieu d'un survol de la barre.
+            if my == self._layout()["status"][0] and (
+                    self.selection is not None or self.jsel is not None):
+                self._drag_dir = 1
+            else:
+                self._click_terminal(mx, my, bstate)
             return
         # Relâchement, clic, nouvelle pression : le glisser est fini,
         # le défilement qu'il provoquait s'arrête.
         self._drag_dir = 0
         if bstate & curses.BUTTON1_PRESSED:
             # Nouveau geste : l'ancienne sélection s'efface ; dans le
-            # terminal, la pression qui suit en pose une autre.
+            # terminal ou le journal, la pression qui suit en pose une
+            # autre.
             self.selection = None
+            self.jsel = None
         elif (bstate & curses.BUTTON1_RELEASED
                 and self.selection is not None):
             # Relâchement hors du terminal : le glisser s'achève tel
@@ -786,6 +805,13 @@ class App:
             if not (tx <= mx < tx + tw and ty <= my < ty + th):
                 self._copy_selection()
                 return
+        elif bstate & curses.BUTTON1_RELEASED and self.jsel is not None:
+            # Relâchement d'un glisser du journal : l'extrémité est
+            # ramenée dans le panneau (bornée comme pendant le
+            # glisser), puis la copie, quel que soit l'endroit.
+            self._journal_extend(mx, my)
+            self._copy_journal_selection()
+            return
         lay = self._layout()
         sy, sx, sw, sh = lay["status"]
         if my == sy:
@@ -912,10 +938,9 @@ class App:
             return
         s = self._current_session()
         if s is None or not s.is_running():
-            # Vue historique : le survol n'y change rien, seul un
-            # bouton (clic, molette) est pris en compte.
-            if not self._motion_seule(bstate):
-                self._click_history(mx, my, bstate)
+            # Vue historique : clics et glisser du journal (le mouvement
+            # seul n'y a d'effet que pendant un glisser engagé).
+            self._click_history(mx, my, bstate)
             return
         col = mx - tx
         row = my - ty
@@ -970,15 +995,20 @@ class App:
                 and not bstate & ~curses.REPORT_MOUSE_POSITION)
 
     def _autoscroll(self):
-        """Défilement provoqué par un glisser sorti du terminal.
+        """Défilement provoqué par un glisser sorti d'un bord vertical.
 
-        Le pointeur au-delà du bord bas fait défiler la vue vers
-        l'historique d'un pas par tour de boucle et étend la sélection
-        jusqu'à la dernière ligne visible. Sans passer par _scroll :
-        celui-ci efface la sélection au retour à zéro, ce qui tuerait
-        le glisser.
+        Terminal ou journal : un pas SCROLL_STEP par tour de boucle
+        dans le sens du pointeur, et l'extrémité de la sélection suit
+        la ligne visible du bord franchi. Sans passer par _scroll pour
+        le terminal : celui-ci efface la sélection au retour à zéro, ce
+        qui tuerait le glisser.
         """
-        if not self._drag_dir or self.selection is None:
+        if not self._drag_dir:
+            return
+        if self.jsel is not None:
+            self._journal_autoscroll()
+            return
+        if self.selection is None:
             return
         s = self._current_session()
         if s is None or not s.is_running():
@@ -1011,18 +1041,150 @@ class App:
         self._say("sélection copiée (%d caractères) — clic milieu "
                   "pour coller" % len(self.clipboard))
 
+    # -- sélection du journal (vue historique) -----------------------------------
+
+    def _journal_pos(self, mx, my):
+        """Position dans le journal pour un point de l'écran, ou None.
+
+        La ligne est un indice dans le texte du journal (après repli
+        éventuel), compté depuis le haut : la sélection survit au
+        défilement. Le point est borné au panneau, colonne et ligne.
+        """
+        if self._journal_rect is None or not self._journal_lines:
+            return None
+        jy, jx, jw, jh = self._journal_rect
+        lines = self._journal_lines
+        end = len(lines) - self.journal_scroll
+        start = max(0, end - max(1, jh - 1))
+        row = max(0, min(my - (jy + 1), jh - 2))
+        idx = max(0, min(start + row, len(lines) - 1))
+        col = max(0, min(mx - (jx + 1), jw - 2))
+        return (col, idx)
+
+    def _journal_anchor(self, mx, my):
+        """Début d'un glisser du journal : la pression ancre l'origine."""
+        pos = self._journal_pos(mx, my)
+        if pos is not None:
+            self.jsel = (pos, pos)
+
+    def _journal_extend(self, mx, my):
+        """Extension du glisser : l'extrémité suit le pointeur borné."""
+        if self.jsel is None:
+            return
+        pos = self._journal_pos(mx, my)
+        if pos is not None:
+            self.jsel = (self.jsel[0], pos)
+
+    @staticmethod
+    def _jsel_span(sel, idx):
+        """Colonnes surlignées de la ligne idx, None si hors sélection.
+
+        Même sémantique en flux que le terminal, lignes comptées depuis
+        le haut : la première ligne va de sa colonne à la fin, les
+        intermédiaires entières, la dernière du début à sa colonne.
+        Une borne de fin à None signifie « jusqu'à la fin de ligne ».
+        """
+        (c0, l0), (c1, l1) = sorted(sel, key=lambda p: (p[1], p[0]))
+        if l0 == l1:
+            return (min(c0, c1), max(c0, c1)) if idx == l0 else None
+        if idx == l0:
+            return (c0, None)
+        if idx == l1:
+            return (0, c1)
+        return (0, None) if l0 < idx < l1 else None
+
+    def _journal_selection_text(self):
+        """Texte sélectionné du journal, même découpe que la
+        surbrillance ; les espaces de fin de ligne sont retirés."""
+        if self.jsel is None or not self._journal_lines:
+            return ""
+        lines = self._journal_lines
+        (c0, l0), (c1, l1) = sorted(self.jsel, key=lambda p: (p[1], p[0]))
+        if l0 >= len(lines):
+            return ""
+        out = []
+        for idx in range(l0, min(l1, len(lines) - 1) + 1):
+            row = lines[idx]
+            if l0 == l1:
+                cells = row[min(c0, c1):max(c0, c1) + 1]
+            elif idx == l0:
+                cells = row[c0:]
+            elif idx == l1:
+                cells = row[:c1 + 1]
+            else:
+                cells = row
+            out.append(cells.rstrip())
+        return "\n".join(out)
+
+    def _copy_journal_selection(self):
+        """Relâchement d'un glisser du journal : presse-papiers interne
+        et système, message de statut comme dans le terminal."""
+        self.clipboard = self._journal_selection_text()
+        if not self.clipboard:
+            return
+        self._copy_system_clipboard(self.clipboard)
+        self._say("sélection copiée (%d caractères) — clic milieu "
+                  "pour coller" % len(self.clipboard))
+
+    def _journal_autoscroll(self):
+        """Défilement du journal pendant un glisser sorti du panneau.
+
+        Au-dessus du panneau, la vue remonte vers les lignes plus
+        anciennes et l'extrémité de la sélection suit la première ligne
+        visible ; en dessous, elle descend vers les lignes plus
+        récentes et suit la dernière ligne visible. La limite du texte
+        arrête le défilement.
+        """
+        lines = self._journal_lines
+        if self._journal_rect is None or not lines:
+            self._drag_dir = 0
+            return
+        jh = self._journal_rect[3]
+        vis = max(1, jh - 1)
+        limit = max(0, len(lines) - vis)
+        self.journal_scroll = max(
+            0, min(limit, self.journal_scroll - self._drag_dir * SCROLL_STEP))
+        end = len(lines) - self.journal_scroll
+        start = max(0, end - vis)
+        if self._drag_dir < 0:
+            idx = start
+        else:
+            idx = min(end - 1, len(lines) - 1)
+        col = self.jsel[1][0]
+        self.jsel = (self.jsel[0], (col, idx))
+
     def _click_history(self, mx, my, bstate=0):
-        """Clic et molette dans la vue d'historique.
+        """Souris dans la vue d'historique.
 
         Vue agent ou vue espace, la liste porte des enregistrements
         (identifiant agent, fichier). La molette fait défiler la section
         visée : lancements (depuis le haut) ou journal (depuis le bas) ;
-        la position du pointeur suffit, aucune notion de focus. Un clic
-        dans le panneau des notifications ne fait rien pour l'instant —
-        la notification n'y est pas interactive.
+        la position du pointeur suffit, aucune notion de focus. Le
+        journal se sélectionne comme le terminal : pression qui ancre,
+        glisser qui étend, clic rapide qui efface — le relâchement est
+        traité en amont, dans _handle_mouse. Un mouvement seul n'a
+        d'effet que pendant un glisser du journal engagé ; ailleurs, il
+        ne fait rien. Un clic dans le panneau des notifications ne fait
+        rien pour l'instant — la notification n'y est pas interactive.
         """
         lay = self._layout()
         lstr, nstr, logr = self._history_panels(lay["term"])
+        if self._motion_seule(bstate):
+            if self.jsel is not None:
+                jy, jx, jw, jh = logr
+                row = my - (jy + 1)
+                if jx <= mx < jx + jw and row < 0:
+                    # Au-dessus du panneau : défile vers les lignes
+                    # plus anciennes et étend par là (voir _autoscroll).
+                    self._drag_dir = -1
+                elif jx <= mx < jx + jw and row >= jh - 1:
+                    # En dessous : défile vers les lignes plus récentes.
+                    self._drag_dir = 1
+                else:
+                    self._drag_dir = 0
+                    if jx <= mx < jx + jw and jy <= my < jy + jh:
+                        self._journal_extend(mx, my)
+            return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
             return
@@ -1033,6 +1195,12 @@ class App:
             elif bstate & curses.BUTTON5_PRESSED:
                 self.journal_scroll = max(0,
                                           self.journal_scroll - SCROLL_STEP)
+            elif bstate & curses.BUTTON1_PRESSED:
+                self._journal_anchor(mx, my)
+            elif bstate & curses.BUTTON1_CLICKED:
+                # Clic rapide : pression et relâchement en moins de
+                # mouseinterval, ncurses ne rapporte que lui.
+                self.jsel = None
             return
         ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
@@ -1056,6 +1224,9 @@ class App:
             if 0 <= idx < len(launches) and self.launch_sel != launches[idx]:
                 self.launch_sel = launches[idx]
                 self.journal_scroll = 0
+                # Le contenu du journal change : la sélection ne veut
+                # plus rien dire.
+                self.jsel = None
             return
         self._say("agent arrêté — [s] ou Entrée démarre")
 
@@ -2158,10 +2329,12 @@ class App:
             self.launch_sel = launches[0]
             self.launch_scroll = 0
             self.journal_scroll = 0
+            self.jsel = None
         if not launches:
             self.launch_sel = None
             self.launch_scroll = 0
             self.journal_scroll = 0
+            self.jsel = None
         lstr, nstr, logr = self._history_panels(rect)
         ly, lx, lw, lh = lstr
         # La fenêtre des lancements reste ancrée : un défilement au-delà
@@ -2228,6 +2401,10 @@ class App:
                                                 self.launch_sel[1],
                                                 nbytes=JOURNAL_TAIL_BYTES))
         lines = text.split("\n") if text else []
+        # Un journal se termine par un saut de ligne : l'élément vide
+        # qui le suit n'est pas une ligne.
+        if lines and lines[-1] == "":
+            lines.pop()
         # Repli optionnel ([w]) : la fenêtre de défilement compte alors
         # des lignes repliées, l'offset depuis le bas garde son sens.
         if self.journal_wrap:
@@ -2246,8 +2423,26 @@ class App:
                           orange)
         end = len(lines) - self.journal_scroll
         start = max(0, end - (jh - 1))
+        # État du journal pour la souris : la sélection se repère par
+        # l'indice de ligne dans ce texte (post-repli), pas à l'écran.
+        self._journal_lines = lines
+        self._journal_rect = logr
         for i, line in enumerate(lines[start:end]):
-            self._safe_addstr(s, jy + 1 + i, jx + 1, line[:jw - 2])
+            idx = start + i
+            texte = line[:jw - 2]
+            span = (self._jsel_span(self.jsel, idx)
+                    if self.jsel is not None else None)
+            if span is None:
+                self._safe_addstr(s, jy + 1 + i, jx + 1, texte)
+                continue
+            d0, d1 = span
+            c0 = max(0, min(d0, len(texte)))
+            c1 = len(texte) if d1 is None else max(
+                c0, min(d1 + 1, len(texte)))
+            self._safe_addstr(s, jy + 1 + i, jx + 1, texte[:c0])
+            self._safe_addstr(s, jy + 1 + i, jx + 1 + c0, texte[c0:c1],
+                              curses.A_REVERSE)
+            self._safe_addstr(s, jy + 1 + i, jx + 1 + c1, texte[c1:])
 
     def _ws_launches(self, ws):
         """Tous les lancements de l'espace, agents confondus, du plus
