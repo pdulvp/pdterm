@@ -1128,13 +1128,14 @@ class App:
 
     def _copy_journal_selection(self):
         """Relâchement d'un glisser du journal : presse-papiers interne
-        et système, message de statut comme dans le terminal."""
+        et système, message de statut et popup explicites."""
         self.clipboard = self._journal_selection_text()
         if not self.clipboard:
             return
         self._copy_system_clipboard(self.clipboard)
-        self._say("sélection copiée (%d caractères) — clic milieu "
-                  "pour coller" % len(self.clipboard))
+        message = "sélection copiée (%d caractères)" % len(self.clipboard)
+        self._say(message + " — clic milieu pour coller")
+        self.info_popup = (time.monotonic() + self.POPUP_DELAY, message)
 
     def _journal_autoscroll(self):
         """Défilement du journal pendant un glisser sorti du panneau.

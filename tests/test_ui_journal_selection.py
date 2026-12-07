@@ -198,6 +198,17 @@ class TestSelectionJournal(unittest.TestCase):
         self.assertTrue(self.app.clipboard.endswith(".log"))
         self.copie_systeme.assert_called_once_with(self.app.clipboard)
 
+    def test_la_copie_affiche_le_popup(self):
+        mx, my = self.point(2, 1)
+        self.souris(mx, my, curses.BUTTON1_PRESSED)
+        mx, my = self.point(6, 2)
+        self.souris(mx, my, curses.REPORT_MOUSE_POSITION)
+        self.souris(mx, my, curses.BUTTON1_RELEASED)
+        self.assertIsNotNone(self.app.info_popup)
+        _, message = self.app.info_popup
+        self.assertIn("sélection copiée", message)
+        self.assertIn(str(len(self.app.clipboard)), message)
+
     def test_la_molette_pendant_le_glisser_defile_sans_casser(self):
         mx, my = self.point(2, 1)
         self.souris(mx, my, curses.BUTTON1_PRESSED)
