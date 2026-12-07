@@ -60,6 +60,9 @@ class EmuFactice:
         self.alt = None
         self.cols = 96
         self.scrollback = []
+        self.x = 0
+        self.y = 0
+        self.cursor_visible = False
 
     def mouse_enabled(self):
         return False
@@ -78,6 +81,9 @@ class SessionFactice:
 
     def is_running(self):
         return True
+
+    def is_busy(self):
+        return False
 
     def view(self):
         return nullcontext(self._emu)
@@ -112,41 +118,42 @@ class TestSelectionSouris(unittest.TestCase):
         finally:
             curses.getmouse = original
 
-    # Le terminal commence à la colonne 24 (panneaux à gauche) ; les
-    # trois lignes factices donnent y_depuis_bas 2, 1, 0.
+    # Le terminal commence à la colonne 24 (panneaux à gauche) et à la
+    # ligne 1 (titre en 0) ; les trois lignes factices donnent
+    # y_depuis_bas 2, 1, 0.
 
     def test_la_pression_ancre_la_selection(self):
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
         self.assertEqual(self.app.selection, ((0, 2), (0, 2)))
 
     def test_le_premier_mouvement_ancre_la_selection(self):
         # Pression absorbée par ncurses : seul le mouvement arrive.
-        self.souris(24, 0, curses.REPORT_MOUSE_POSITION)
+        self.souris(24, 1, curses.REPORT_MOUSE_POSITION)
         self.assertEqual(self.app.selection, ((0, 2), (0, 2)))
 
     def test_le_mouvement_etend_la_selection(self):
-        self.souris(24, 0, curses.REPORT_MOUSE_POSITION)
-        self.souris(28, 1, curses.REPORT_MOUSE_POSITION)
+        self.souris(24, 1, curses.REPORT_MOUSE_POSITION)
+        self.souris(28, 2, curses.REPORT_MOUSE_POSITION)
         self.assertEqual(self.app.selection, ((0, 2), (4, 1)))
 
     def test_le_relachement_copie_l_intervalle(self):
-        self.souris(24, 0, curses.REPORT_MOUSE_POSITION)
-        self.souris(28, 0, curses.REPORT_MOUSE_POSITION)
-        self.souris(28, 0, curses.BUTTON1_RELEASED)
+        self.souris(24, 1, curses.REPORT_MOUSE_POSITION)
+        self.souris(28, 1, curses.REPORT_MOUSE_POSITION)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
         self.assertEqual(self.app.clipboard, "ABCDE")
         self.copie_systeme.assert_called_once_with("ABCDE")
 
     def test_la_pression_puis_le_relachement_copient(self):
         # Chemin historique : pression reçue, aucun mouvement (terminaux
         # sans suivi de mouvement), relâchement ailleurs.
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
-        self.souris(28, 0, curses.BUTTON1_RELEASED)
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
         self.assertEqual(self.app.clipboard, "ABCDE")
         self.copie_systeme.assert_called_once_with("ABCDE")
 
     def test_le_clic_rapide_efface_la_selection(self):
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
-        self.souris(26, 0, curses.BUTTON1_CLICKED)
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(26, 1, curses.BUTTON1_CLICKED)
         self.assertIsNone(self.app.selection)
         self.copie_systeme.assert_not_called()
 
@@ -167,21 +174,21 @@ class TestSelectionSouris(unittest.TestCase):
     def test_la_copie_en_flux_decale_les_colonnes(self):
         # Première ligne de sa colonne à la fin, dernière du début à sa
         # colonne, intermédiaires entières.
-        self.souris(26, 0, curses.BUTTON1_PRESSED)   # ligne 0, col 2
-        self.souris(28, 2, curses.BUTTON1_RELEASED)  # ligne 2, col 4
+        self.souris(26, 1, curses.BUTTON1_PRESSED)   # ligne 0, col 2
+        self.souris(28, 3, curses.BUTTON1_RELEASED)  # ligne 2, col 4
         self.assertEqual(self.app.clipboard, "CDE\nFGHIJ\nKLMNO")
 
     def test_le_glisser_vers_le_haut_donne_la_meme_copie(self):
-        self.souris(28, 2, curses.BUTTON1_PRESSED)   # ligne 2, col 4
-        self.souris(26, 0, curses.BUTTON1_RELEASED)  # ligne 0, col 2
+        self.souris(28, 3, curses.BUTTON1_PRESSED)   # ligne 2, col 4
+        self.souris(26, 1, curses.BUTTON1_RELEASED)  # ligne 0, col 2
         self.assertEqual(self.app.clipboard, "CDE\nFGHIJ\nKLMNO")
 
     def test_les_espaces_de_fin_sont_retires(self):
         emu = EmuFactice([ligne("ABCDE" + " " * 15), ligne("FGHIJ"),
                           ligne("KLMNO")])
         self.app.sessions[("ws1", "a1")] = SessionFactice(emu)
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
-        self.souris(44, 0, curses.BUTTON1_RELEASED)  # après le texte
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(44, 1, curses.BUTTON1_RELEASED)  # après le texte
         self.assertEqual(self.app.clipboard, "ABCDE")
 
 
@@ -246,10 +253,11 @@ class TestDefilementDuGlisser(unittest.TestCase):
             curses.getmouse = original
 
     def _amorce_le_glisser(self):
-        # Terminal à partir de la ligne 0 : le bas de la zone est à la
-        # ligne 38 (écran de 40 lignes, barre d'état en 39).
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
-        self.souris(25, 37, curses.REPORT_MOUSE_POSITION)
+        # Terminal à partir de la ligne 1 (titre en 0) : le bas de la
+        # zone est à la ligne 38 (écran de 40 lignes, barre d'état en
+        # 39).
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(25, 38, curses.REPORT_MOUSE_POSITION)
 
     def test_le_pointeur_sous_le_bord_provoque_le_defilement(self):
         self._amorce_le_glisser()
@@ -298,8 +306,8 @@ class TestDefilementDuGlisser(unittest.TestCase):
     def test_une_selection_sur_plusieurs_lignes_copie_tout(self):
         # Chemin historique : pression, aucun mouvement (terminaux sans
         # suivi de mouvement), relâchement deux lignes plus bas.
-        self.souris(24, 0, curses.BUTTON1_PRESSED)
-        self.souris(28, 2, curses.BUTTON1_RELEASED)
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 3, curses.BUTTON1_RELEASED)
         self.assertEqual(self.app.clipboard, "ABCDE\nFGHIJ\nKLMNO")
 
     def test_une_nouvelle_pression_efface_l_ancienne_selection(self):
@@ -313,6 +321,113 @@ class TestDefilementDuGlisser(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTitreTerminal(unittest.TestCase):
+    """Ligne de titre TERMINAL : bouton [Copier] au-dessus du contenu.
+
+    Le clic sur le bouton copie la sélection comme [c] dans les autres
+    vues, avec la popup explicite ; sans sélection, il ne fait rien. Un
+    clic ailleurs sur la ligne de titre n'est pas transmis au PTY.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        self.store.add_agent("ws1", "a1", "true")
+        self.app = App(None, self.store)
+        self.app.stdscr = EcranFactice()
+        self.app.colors_n = 256
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+        emu = EmuFactice([ligne("ABCDE"), ligne("FGHIJ"), ligne("KLMNO")])
+        self.app.sessions[("ws1", "a1")] = SessionFactice(emu)
+        self.app._view_total = 3
+        self.app._view_start = 0
+        self.copie_systeme = mock.Mock()
+        self.app._copy_system_clipboard = self.copie_systeme
+
+    def souris(self, mx, my, bstate):
+        original = curses.getmouse
+        curses.getmouse = lambda: (0, mx, my, 0, bstate)
+        try:
+            self.app._handle_mouse()
+        finally:
+            curses.getmouse = original
+
+    def titre_dessine(self):
+        return [(x, t, a) for y, x, t, a in self.app.stdscr.calls
+                if y == 0]
+
+    def test_le_titre_et_le_bouton_sont_dessines(self):
+        self.app._draw()
+        titre = self.titre_dessine()
+        self.assertTrue(any(t == " TERMINAL " for x, t, a in titre))
+        bouton = [t for x, t, a in titre if t == "[Copier]"]
+        self.assertEqual(len(bouton), 1)
+        self.assertEqual(len(self.app._term_button), 2)
+
+    def test_le_bouton_est_grise_sans_selection(self):
+        self.app._draw()
+        titre = self.titre_dessine()
+        bouton = [(x, a) for x, t, a in titre if t == "[Copier]"]
+        self.assertEqual(bouton[0][1], curses.A_DIM)
+
+    def test_le_bouton_est_actif_avec_une_selection(self):
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
+        self.app.stdscr.calls.clear()
+        self.app._draw()
+        titre = self.titre_dessine()
+        bouton = [(x, a) for x, t, a in titre if t == "[Copier]"]
+        self.assertEqual(bouton[0][1], 0)
+
+    def test_le_clic_sur_le_bouton_copie_avec_popup(self):
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
+        # Le relâchement a déjà copié ; le bouton recopie, comme [c].
+        self.copie_systeme.reset_mock()
+        self.app._draw()
+        bx = self.app._term_button[0]
+        self.souris(bx + 1, 0, curses.BUTTON1_CLICKED)
+        self.assertEqual(self.app.clipboard, "ABCDE")
+        self.copie_systeme.assert_called_once_with("ABCDE")
+        self.assertIsNotNone(self.app.info_popup)
+        self.assertIn("sélection copiée (5 caractères)",
+                      self.app.info_popup[1])
+        # Le clic sur le bouton ne doit pas effacer la sélection.
+        self.assertIsNotNone(self.app.selection)
+
+    def test_le_clic_lent_sur_le_bouton_copie(self):
+        # Clic un peu lent pour ncurses : pression puis relâchement
+        # séparés, sans BUTTON1_CLICKED.
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
+        self.copie_systeme.reset_mock()
+        self.app._draw()
+        bx = self.app._term_button[0]
+        self.souris(bx + 1, 0, curses.BUTTON1_PRESSED)
+        self.souris(bx + 1, 0, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.clipboard, "ABCDE")
+        self.copie_systeme.assert_called_once()
+        self.assertIsNotNone(self.app.selection)
+
+    def test_le_clic_sur_le_bouton_sans_selection_ne_copie_pas(self):
+        self.app._draw()
+        bx = self.app._term_button[0]
+        self.souris(bx + 1, 0, curses.BUTTON1_CLICKED)
+        self.assertEqual(self.app.clipboard, "")
+        self.copie_systeme.assert_not_called()
+        self.assertIsNone(self.app.info_popup)
+
+    def test_un_clic_ailleurs_sur_le_titre_ne_fait_rien(self):
+        self.souris(24, 1, curses.BUTTON1_PRESSED)
+        self.souris(28, 1, curses.BUTTON1_RELEASED)
+        avant = self.app.clipboard
+        self.souris(30, 0, curses.BUTTON1_CLICKED)
+        self.assertEqual(self.app.clipboard, avant)
+        self.copie_systeme.assert_called_once()
 
 
 class TestInSelection(unittest.TestCase):

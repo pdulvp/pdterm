@@ -193,6 +193,7 @@ class App:
         self._view_total = 0
         self._buttons = []          # (x0, x1, action) de la barre d'état
         self._panel_buttons = []    # (y, x0, x1, action) des panneaux
+        self._term_button = None    # (x0, x1) du bouton copier du terminal
         self._panel_consumed = False
         self._pending_keys = []     # touches traduites lues trop tôt
         self.next_run = {}          # (espace, agent) -> prochaine échéance
@@ -470,7 +471,8 @@ class App:
     def _term_size(self):
         lay = self._layout()
         _, _, w, h = lay["term"]
-        return max(10, w), max(3, h)
+        # La ligne de titre du terminal prend la première rangée.
+        return max(10, w), max(3, h - 1)
 
     def _say(self, msg):
         self.message = msg
@@ -803,9 +805,12 @@ class App:
         if bstate & curses.BUTTON1_PRESSED:
             # Nouveau geste : l'ancienne sélection s'efface ; dans le
             # terminal ou le journal, la pression qui suit en pose une
-            # autre.
-            self.selection = None
-            self.jsel = None
+            # autre. Exception : la pression sur le bouton [Copier] du
+            # terminal, qui doit laisser la sélection courante à son
+            # relâchement.
+            if not self._pression_bouton_copier(mx, my):
+                self.selection = None
+                self.jsel = None
         elif (bstate & curses.BUTTON1_RELEASED
                 and self.selection is not None):
             # Relâchement hors du terminal : le glisser s'achève tel
@@ -865,6 +870,18 @@ class App:
                 self._click_panel_button(my, mx)
                 return
         self._click_terminal(mx, my, bstate)
+
+    def _pression_bouton_copier(self, mx, my):
+        """Vrai si une pression touche le bouton [Copier] du terminal.
+
+        La sélection courante doit alors lui survivre : c'est elle que
+        le relâchement (ou le clic) recopie.
+        """
+        if self._term_button is None or not self.selection:
+            return False
+        ty = self._layout()["term"][0]
+        return (my == ty
+                and self._term_button[0] <= mx < self._term_button[1])
 
     def _click_panel_button(self, my, mx):
         """Action d'un bouton de panneau touché, sinon rien.
@@ -937,10 +954,12 @@ class App:
         # Glisser en cours : le pointeur au-delà d'un bord vertical du
         # terminal déclenche le défilement (voir _autoscroll) ; revenu
         # dans les bornes, il l'arrête. Hors de ces bornes, l'événement
-        # n'entre pas dans la zone et ne doit pas y être perdu.
+        # n'entre pas dans la zone et ne doit pas y être perdu. La
+        # ligne de titre (ty) compte comme un bord haut : le contenu
+        # commence à ty + 1.
         if self._motion_seule(bstate) and self.selection is not None:
-            row = my - ty
-            if row < 0 or row >= th:
+            row = my - ty - 1
+            if row < 0 or row >= th - 1:
                 self._drag_dir = -1 if row < 0 else 1
                 return
             self._drag_dir = 0
@@ -952,8 +971,21 @@ class App:
             # seul n'y a d'effet que pendant un glisser engagé).
             self._click_history(mx, my, bstate)
             return
+        if my == ty:
+            # Ligne de titre : rien n'y sélectionne ni ne se transmet
+            # au PTY. Sur le bouton, le clic (ou le relâchement d'un
+            # clic un peu lent pour ncurses) recopie la sélection
+            # courante, comme [c].
+            if (self._term_button is not None
+                    and self._term_button[0] <= mx
+                    < self._term_button[1]
+                    and self.selection is not None
+                    and bstate & (curses.BUTTON1_CLICKED
+                                  | curses.BUTTON1_RELEASED)):
+                self._copy_selection()
+            return
         col = mx - tx
-        row = my - ty
+        row = my - ty - 1
         self.focus = "terminal"
         with s.view() as emu:
             mouse_on = emu.mouse_enabled()
@@ -1029,7 +1061,7 @@ class App:
             offset = max(0, min(len(emu.scrollback), offset))
             total = len(emu.visible_lines(offset))
         self.scroll_offset = offset
-        th = self._layout()["term"][3]
+        th = self._layout()["term"][3] - 1
         view_start = max(0, total - th)
         if self._drag_dir < 0:
             yfb = total - 1 - view_start
@@ -1048,8 +1080,9 @@ class App:
         if not self.clipboard:
             return
         self._copy_system_clipboard(self.clipboard)
-        self._say("sélection copiée (%d caractères) — clic milieu "
-                  "pour coller" % len(self.clipboard))
+        message = "sélection copiée (%d caractères)" % len(self.clipboard)
+        self._say(message + " — clic milieu pour coller")
+        self.info_popup = (time.monotonic() + self.POPUP_DELAY, message)
 
     # -- sélection du journal (vue historique) -----------------------------------
 
@@ -2243,17 +2276,31 @@ class App:
             # Agent arrêté : derniers lancements et journal.
             self._draw_history(rect)
             return
+        # Ligne de titre : bouton [Copier] pour la sélection, comme [c]
+        # dans les autres vues. Le contenu du terminal descend d'une
+        # ligne, le PTY est dimensionné en conséquence (voir
+        # _term_size).
+        btn = "[Copier]"
+        bx = tx + tw - len(btn)
+        title = " TERMINAL "
+        orange = self._ui_orange_attr()
+        self._safe_addstr(s, ty, tx, title, orange)
+        self._safe_addstr(s, ty, tx + len(title),
+                          "─" * max(0, bx - tx - len(title)), orange)
+        self._safe_addstr(s, ty, bx, btn,
+                          0 if self.selection else curses.A_DIM)
+        self._term_button = (bx, tx + tw)
         with sess.view() as emu:
             lines = emu.visible_lines(self.scroll_offset)
             self._view_total = len(lines)
-            self._view_start = max(0, self._view_total - th)
+            self._view_start = max(0, self._view_total - (th - 1))
             sel = self._norm_selection()
             total = self._view_total
             cursor_on = (self.focus == "terminal" and emu.cursor_visible
                          and self.scroll_offset == 0 and sess.is_running())
             cx, cy = emu.x, emu.y
             cursor_idx = len(emu.scrollback) + cy
-            for py in range(th):
+            for py in range(th - 1):
                 idx = self._view_start + py
                 if idx >= total:
                     continue
@@ -2275,7 +2322,7 @@ class App:
                         ch = " "
                     if ch == "" or ch is None:
                         ch = " "
-                    self._safe_addstr(s, ty + py, tx + px, ch, a)
+                    self._safe_addstr(s, ty + 1 + py, tx + px, ch, a)
 
     @staticmethod
     def _launch_label(filename):
