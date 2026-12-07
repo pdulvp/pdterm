@@ -1113,9 +1113,20 @@ class App:
                 if i >= total:
                     break
                 row = lines[i]
-                ca, cb = sorted((c0, c1))
-                text = "".join(cell[0] for cell in row[ca:cb + 1]
-                               if not cell[4])
+                yfb = total - 1 - i
+                if y0 == y1:
+                    cells = row[min(c0, c1):max(c0, c1) + 1]
+                elif yfb == y1:
+                    # Première ligne : de sa colonne à la fin.
+                    cells = row[c1:]
+                elif yfb == y0:
+                    # Dernière ligne : du début à sa colonne.
+                    cells = row[:c0 + 1]
+                else:
+                    # Lignes intermédiaires : entières.
+                    cells = row
+                text = "".join(cell[0] for cell in cells
+                               if not cell[4]).rstrip()
                 out.append(text)
         return "\n".join(out)
 
@@ -2393,14 +2404,19 @@ class App:
             return ((c1, y1), (c0, y0))
         return ((c0, y0), (c1, y1))
 
-    def _in_selection(self, sel, col, yfb):
+    @staticmethod
+    def _in_selection(sel, col, yfb):
+        # Triée par y_depuis_bas croissant : y0 est la ligne du bas de
+        # la sélection, y1 celle du haut. La surbrillance suit la
+        # sémantique d'un terminal : du haut, de sa colonne à la fin de
+        # ligne ; du bas, du début à sa colonne.
         (c0, y0), (c1, y1) = sel
         if y0 == y1:
             return yfb == y0 and c0 <= col <= c1
         if yfb == y0:
-            return col >= c0
+            return col <= c0
         if yfb == y1:
-            return col <= c1
+            return col >= c1
         return y0 < yfb < y1
 
     def _attr(self, fg, bg, attrs):

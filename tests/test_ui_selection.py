@@ -164,9 +164,25 @@ class TestSelectionSouris(unittest.TestCase):
         self.assertEqual(self.app.launch_sel,
                          (agent["id"], "20260101-010000-1.log"))
 
+    def test_la_copie_en_flux_decale_les_colonnes(self):
+        # Première ligne de sa colonne à la fin, dernière du début à sa
+        # colonne, intermédiaires entières.
+        self.souris(26, 0, curses.BUTTON1_PRESSED)   # ligne 0, col 2
+        self.souris(28, 2, curses.BUTTON1_RELEASED)  # ligne 2, col 4
+        self.assertEqual(self.app.clipboard, "CDE\nFGHIJ\nKLMNO")
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_le_glisser_vers_le_haut_donne_la_meme_copie(self):
+        self.souris(28, 2, curses.BUTTON1_PRESSED)   # ligne 2, col 4
+        self.souris(26, 0, curses.BUTTON1_RELEASED)  # ligne 0, col 2
+        self.assertEqual(self.app.clipboard, "CDE\nFGHIJ\nKLMNO")
+
+    def test_les_espaces_de_fin_sont_retires(self):
+        emu = EmuFactice([ligne("ABCDE" + " " * 15), ligne("FGHIJ"),
+                          ligne("KLMNO")])
+        self.app.sessions[("ws1", "a1")] = SessionFactice(emu)
+        self.souris(24, 0, curses.BUTTON1_PRESSED)
+        self.souris(44, 0, curses.BUTTON1_RELEASED)  # après le texte
+        self.assertEqual(self.app.clipboard, "ABCDE")
 
 
 class TestMessageDEtat(unittest.TestCase):
@@ -293,6 +309,35 @@ class TestDefilementDuGlisser(unittest.TestCase):
         self.assertIsNone(self.app.selection)
         self.souris(5, 5, curses.BUTTON1_RELEASED)
         self.app._copy_system_clipboard.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestInSelection(unittest.TestCase):
+    """Surbrillance multi-lignes : côtés cohérents avec le glisser.
+
+    Sélection triée ((10, 4), (0, 5)) : ligne du bas (yfb 4) jusqu'à la
+    colonne 10, ligne du haut (yfb 5) à partir de la colonne 0 — un
+    glisser du haut à gauche vers le bas à droite.
+    """
+
+    SEL = ((10, 4), (0, 5))
+
+    def test_la_ligne_du_haut_de_sa_colonne_a_la_fin(self):
+        self.assertTrue(App._in_selection(self.SEL, 0, 5))
+        self.assertTrue(App._in_selection(self.SEL, 79, 5))
+
+    def test_la_ligne_du_bas_du_debut_a_sa_colonne(self):
+        self.assertTrue(App._in_selection(self.SEL, 0, 4))
+        self.assertTrue(App._in_selection(self.SEL, 10, 4))
+        self.assertFalse(App._in_selection(self.SEL, 11, 4))
+        self.assertFalse(App._in_selection(self.SEL, 79, 4))
+
+    def test_les_lignes_hors_selection_sont_ignorees(self):
+        self.assertFalse(App._in_selection(self.SEL, 0, 3))
+        self.assertFalse(App._in_selection(self.SEL, 0, 6))
 
 
 if __name__ == "__main__":
