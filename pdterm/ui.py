@@ -783,6 +783,12 @@ class App:
                 curses.KEY_DC: b"\x1b[3~",
                 curses.KEY_ENTER: b"\r",
             }
+        # F1 à F12, séquences xterm : SS3 pour F1-F4, CSI n ~ ensuite.
+        function_keys = (
+            b"\x1bOP", b"\x1bOQ", b"\x1bOR", b"\x1bOS",
+            b"\x1b[15~", b"\x1b[17~", b"\x1b[18~", b"\x1b[19~",
+            b"\x1b[20~", b"\x1b[21~", b"\x1b[23~", b"\x1b[24~")
+        table.update(enumerate(function_keys, curses.KEY_F0 + 1))
         if ch in (curses.KEY_BACKSPACE, 127, 8):
             s.write(b"\x7f")
         elif ch in table:
