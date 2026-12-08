@@ -780,6 +780,12 @@ class App:
 
     # -- souris -----------------------------------------------------------------------
 
+    def mouse4(self, bstate):
+        return bstate & getattr(curses, "BUTTON4_PRESSED", 0x10000 | 0x80000)
+        
+    def mouse5(self, bstate):
+        return bstate & getattr(curses, "BUTTON5_PRESSED", 0x200000)
+
     def _handle_mouse(self):
         try:
             _, mx, my, _, bstate = curses.getmouse()
@@ -835,11 +841,11 @@ class App:
         wy, wx, ww, wh = lay["ws"]
         if wx <= mx < wx + ww and wy <= my < wy + wh:
             # Molette sur le panneau : défile la liste, sans sélection.
-            if bstate & curses.BUTTON4_PRESSED:
+            if self.mouse4(bstate):
                 self._wheel_panel("ws", lay["ws"],
                                   len(self.store.names()), -1)
                 return
-            if bstate & curses.BUTTON5_PRESSED:
+            if self.mouse5(bstate):
                 self._wheel_panel("ws", lay["ws"],
                                   len(self.store.names()), +1)
                 return
@@ -850,11 +856,11 @@ class App:
                              "ws", self.ws_view); return
         ay, ax, aw, ah = lay["ag"]
         if ax <= mx < ax + aw and ay <= my < ay + ah:
-            if bstate & curses.BUTTON4_PRESSED:
+            if self.mouse4(bstate):
                 self._wheel_panel("ag", lay["ag"],
                                   len(self._agents()), -1)
                 return
-            if bstate & curses.BUTTON5_PRESSED:
+            if self.mouse5(bstate):
                 self._wheel_panel("ag", lay["ag"],
                                   len(self._agents()), +1)
                 return
@@ -994,13 +1000,13 @@ class App:
             self._forward_mouse(s, bstate, col, row)
             return
         # Molette : flèches en écran alternatif, historique sinon.
-        if bstate & curses.BUTTON4_PRESSED:
+        if self.mouse4(bstate):
             if in_alt:
                 s.write(b"\x1b[A")
             else:
                 self._scroll(+SCROLL_STEP)
             return
-        if bstate & curses.BUTTON5_PRESSED:
+        if self.mouse5(bstate):
             if in_alt:
                 s.write(b"\x1b[B")
             else:
@@ -1243,9 +1249,9 @@ class App:
             return
         jy, jx, jw, jh = logr
         if jx <= mx < jx + jw and jy <= my < jy + jh:
-            if bstate & curses.BUTTON4_PRESSED:
+            if self.mouse4(bstate):
                 self.journal_scroll += SCROLL_STEP
-            elif bstate & curses.BUTTON5_PRESSED:
+            elif self.mouse5(bstate):
                 self.journal_scroll = max(0,
                                           self.journal_scroll - SCROLL_STEP)
             elif bstate & curses.BUTTON1_PRESSED:
@@ -1259,7 +1265,7 @@ class App:
         if lx <= mx < lx + lw and ly <= my < ly + lh:
             if bstate & (curses.BUTTON4_PRESSED
                          | curses.BUTTON5_PRESSED):
-                if bstate & curses.BUTTON4_PRESSED:
+                if self.mouse4(bstate):
                     self.launch_scroll = max(0,
                                              self.launch_scroll - SCROLL_STEP)
                 else:
@@ -1297,9 +1303,9 @@ class App:
                 data = emu.encode_mouse(1, col, row, release=True)
             elif bstate & curses.BUTTON3_RELEASED:
                 data = emu.encode_mouse(2, col, row, release=True)
-            elif bstate & curses.BUTTON4_PRESSED:
+            elif self.mouse4(bstate):
                 data = emu.encode_mouse(64, col, row)
-            elif bstate & curses.BUTTON5_PRESSED:
+            elif self.mouse5(bstate):
                 data = emu.encode_mouse(65, col, row)
             elif bstate & curses.REPORT_MOUSE_POSITION:
                 data = emu.encode_mouse(3, col, row, motion=True)
