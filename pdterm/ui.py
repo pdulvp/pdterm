@@ -755,9 +755,9 @@ class App:
                 s.write(b"\x7f")
             elif ch == "\x1b":
                 s.write(b"\x1b")
-            elif ord(ch) < 32:
-                s.write(ch.encode())       # Ctrl+lettre, dont \x03 et \x1a
             else:
+                # Caractère, Ctrl+lettre (dont \x03 et \x1a) ou séquence
+                # d'échappement inconnue de plusieurs caractères.
                 s.write(ch.encode("utf-8"))
             return
         # Touches spéciales (get_wch renvoie un entier).

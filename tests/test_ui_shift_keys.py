@@ -57,6 +57,16 @@ class TestTouchesMaj(unittest.TestCase):
                 app._terminal_key(curses.KEY_F0 + n)
                 self.assertEqual(agent.sent, b"\x1b" + suite)
 
+    def test_sequence_inconnue_transmise(self):
+        tmp = tempfile.mkdtemp()
+        app = App(None, Store(os.path.join(tmp, "config.json")))
+        for suite in ("\x1b[27u", "\x1b\x1b", "\x1bb", "\x03", "é"):
+            with self.subTest(suite=repr(suite)):
+                agent = Agent()
+                app._current_session = lambda: agent
+                app._terminal_key(suite)
+                self.assertEqual(agent.sent, suite.encode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
