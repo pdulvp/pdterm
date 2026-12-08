@@ -577,9 +577,9 @@ class Terminal:
                 self.top = top - 1
                 self.bottom = bottom - 1
                 self._move_to(1, 1)
-        elif ch == "s":                              # sauvegarde ANSI
+        elif ch == "s" and not self._csi_private:    # sauvegarde ANSI
             self._save_cursor()
-        elif ch == "u":                              # restauration ANSI
+        elif ch == "u" and not self._csi_private:    # restauration ANSI
             self._restore_cursor()
         elif ch == "c":                              # DA1 / DA2
             if self._csi_private == ">":
