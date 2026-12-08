@@ -769,6 +769,14 @@ class App:
                 curses.KEY_LEFT: emu.cursor_key("\x1b[D", "\x1bOD"),
                 curses.KEY_HOME: b"\x1b[H",
                 curses.KEY_END: b"\x1b[F",
+                # Avec Maj : forme xterm « 1;2 » (haut et bas sont les
+                # touches de défilement SR et SF de curses).
+                curses.KEY_SR: b"\x1b[1;2A",
+                curses.KEY_SF: b"\x1b[1;2B",
+                curses.KEY_SRIGHT: b"\x1b[1;2C",
+                curses.KEY_SLEFT: b"\x1b[1;2D",
+                curses.KEY_SHOME: b"\x1b[1;2H",
+                curses.KEY_SEND: b"\x1b[1;2F",
                 curses.KEY_PPAGE: b"\x1b[5~",
                 curses.KEY_NPAGE: b"\x1b[6~",
                 curses.KEY_IC: b"\x1b[2~",
