@@ -37,6 +37,9 @@ JOURNAL_TAIL_BYTES = 262144
 # clavier (smkx) il n'attend que les formes du mode application (\EOA…),
 # mais certains terminaux envoient les formes normales (\E[A…). On les
 # traduit soi-même vers les codes curses logiques.
+# Attente (ms) de la suite d'une séquence après un Échap.
+ESC_DELAY_MS = 50
+
 ESCAPE_KEYS = {
     "\x1b[Z": curses.KEY_BTAB,
     "\x1b[A": curses.KEY_UP, "\x1bOA": curses.KEY_UP,
@@ -258,6 +261,12 @@ class App:
     def run(self):
         s = self.stdscr
         curses.raw(True)
+        # Échap seul : ncurses attend par défaut 1 s la suite d'une
+        # séquence, et fusionne avec elle les touches frappées entre
+        # temps. 50 ms laissent de la marge à une liaison SSH ; la
+        # variable ESCDELAY de l'utilisateur reste prioritaire.
+        if hasattr(curses, "set_escdelay") and "ESCDELAY" not in os.environ:
+            curses.set_escdelay(ESC_DELAY_MS)
         s.keypad(True)
         curses.noecho()
         curses.curs_set(0)
