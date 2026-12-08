@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from collections import deque
 
 from . import vt
@@ -153,14 +154,32 @@ def _fmt_prompt_hm(minutes):
 ANSI_RE = re.compile(
     r"\x1b\[[0-9;?<=>!]*[ -/]*[@-~]"
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b[()*+#][0-~]"
     r"|\x1b[@-Z\\-_]"
 )
+# Contrôles restants, hors tabulation et saut de ligne : curses les
+# afficherait sur un nombre de colonnes différent du texte.
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _strip_ansi(text):
-    """Retire les séquences ANSI et ramène les retours chariot à \n."""
+    """Texte affichable d'un journal brut.
+
+    Séquences ANSI et contrôles retirés, retours chariot ramenés à \n,
+    tabulations développées : la sélection compte un caractère par
+    colonne.
+    """
     text = ANSI_RE.sub("", text)
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = CONTROL_RE.sub("", text)
+    return "\n".join(line.expandtabs(8) for line in text.split("\n"))
+
+
+def _columns(text):
+    """Nombre de colonnes occupées à l'écran par `text`."""
+    return sum(0 if unicodedata.combining(c)
+               else 2 if unicodedata.east_asian_width(c) in ("W", "F")
+               else 1 for c in text)
 
 
 class App:
@@ -2607,9 +2626,11 @@ class App:
             c1 = len(texte) if d1 is None else max(
                 c0, min(d1 + 1, len(texte)))
             self._safe_addstr(s, jy + 1 + i, jx + 1, texte[:c0])
-            self._safe_addstr(s, jy + 1 + i, jx + 1 + c0, texte[c0:c1],
-                              curses.A_REVERSE)
-            self._safe_addstr(s, jy + 1 + i, jx + 1 + c1, texte[c1:])
+            # Positions en colonnes : un caractère large en occupe deux.
+            self._safe_addstr(s, jy + 1 + i, jx + 1 + _columns(texte[:c0]),
+                              texte[c0:c1], curses.A_REVERSE)
+            self._safe_addstr(s, jy + 1 + i, jx + 1 + _columns(texte[:c1]),
+                              texte[c1:])
 
     def _ws_launches(self, ws):
         """Tous les lancements de l'espace, agents confondus, du plus
