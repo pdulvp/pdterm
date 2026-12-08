@@ -1291,7 +1291,26 @@ class App:
 
     def _forward_mouse(self, s, bstate, col, row):
         with s.view() as emu:
-            if bstate & curses.BUTTON1_PRESSED:
+            # Clic rapide : ncurses fusionne pression et relâchement en un
+            # seul événement ; l'application attend pourtant les deux.
+            clicked = next((
+                button for button, n in enumerate((1, 2, 3))
+                if bstate & (getattr(curses, "BUTTON%d_CLICKED" % n)
+                             | getattr(curses, "BUTTON%d_DOUBLE_CLICKED" % n)
+                             | getattr(curses, "BUTTON%d_TRIPLE_CLICKED" % n))
+            ), None)
+            if clicked is not None:
+                click = (emu.encode_mouse(clicked, col, row)
+                         + emu.encode_mouse(clicked, col, row, release=True))
+                repeat = 1
+                if bstate & getattr(curses, "BUTTON%d_DOUBLE_CLICKED"
+                                    % (clicked + 1)):
+                    repeat = 2
+                elif bstate & getattr(curses, "BUTTON%d_TRIPLE_CLICKED"
+                                      % (clicked + 1)):
+                    repeat = 3
+                data = click * repeat
+            elif bstate & curses.BUTTON1_PRESSED:
                 data = emu.encode_mouse(0, col, row)
             elif bstate & curses.BUTTON2_PRESSED:
                 data = emu.encode_mouse(1, col, row)
