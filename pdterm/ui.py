@@ -1309,13 +1309,11 @@ class App:
             return
         ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
-            if bstate & (curses.BUTTON4_PRESSED
-                         | curses.BUTTON5_PRESSED):
-                if self.mouse4(bstate):
-                    self.launch_scroll = max(0,
-                                             self.launch_scroll - SCROLL_STEP)
-                else:
-                    self.launch_scroll += SCROLL_STEP
+            if self.mouse4(bstate):
+                self.launch_scroll = max(0, self.launch_scroll - SCROLL_STEP)
+                return
+            if self.mouse5(bstate):
+                self.launch_scroll += SCROLL_STEP
                 return
             ws = self._ws()
             agent = self._scheduled_agent()
