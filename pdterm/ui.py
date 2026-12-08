@@ -184,6 +184,8 @@ class App:
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
         self._drag_dir = 0          # défilement du glisser : -1, 0 ou +1
+        # Bouton tenu transmis à un agent : (session, bouton) ou None.
+        self._mouse_held = None
         self.message = ""
         self.message_until = 0.0
         self.running = True
@@ -791,6 +793,8 @@ class App:
             _, mx, my, _, bstate = curses.getmouse()
         except curses.error:
             return
+        if self._forward_drag(mx, my, bstate):
+            return
         # Mouvement seul (REPORT_MOUSE_POSITION sans bit de bouton) :
         # hors du terminal, rien à faire — les panneaux ne réagissent
         # qu'aux boutons et à la molette, et un glisser qui les traverse
@@ -1289,6 +1293,42 @@ class App:
             return
         self._say("agent arrêté — [s] ou Entrée démarre")
 
+    def _forward_drag(self, mx, my, bstate):
+        """Suite d'un glisser commencé dans un agent suivant la souris.
+
+        ncurses rapporte le mouvement sans le bouton tenu : il est
+        mémorisé à la pression. Le mouvement et le relâchement vont à
+        l'agent même hors de sa zone (position bornée), sans quoi il
+        croirait le bouton toujours enfoncé. Renvoie True si l'événement
+        est consommé.
+        """
+        if self._mouse_held is None:
+            return False
+        s, button = self._mouse_held
+        motion = self._motion_seule(bstate)
+        release = bstate & getattr(curses, "BUTTON%d_RELEASED" % (button + 1))
+        if not (motion or release):
+            return False
+        if s is not self._current_session() or not s.is_running():
+            self._mouse_held = None
+            return False
+        ty, tx, tw, th = self._layout()["term"]
+        col = max(0, min(mx - tx, tw - 1))
+        row = max(0, min(my - ty - 1, th - 2))
+        with s.view() as emu:
+            data = b""
+            if emu.mouse_enabled():
+                if release:
+                    data = emu.encode_mouse(button, col, row, release=True)
+                # Le mode 1000 seul ne demande pas le mouvement.
+                elif emu.mouse_modes & {1002, 1003}:
+                    data = emu.encode_mouse(button, col, row, motion=True)
+        if release:
+            self._mouse_held = None
+        if data:
+            s.write(data)
+        return True
+
     def _forward_mouse(self, s, bstate, col, row):
         with s.view() as emu:
             # Clic rapide : ncurses fusionne pression et relâchement en un
@@ -1300,6 +1340,7 @@ class App:
                              | getattr(curses, "BUTTON%d_TRIPLE_CLICKED" % n))
             ), None)
             if clicked is not None:
+                self._mouse_held = None
                 click = (emu.encode_mouse(clicked, col, row)
                          + emu.encode_mouse(clicked, col, row, release=True))
                 repeat = 1
@@ -1312,10 +1353,13 @@ class App:
                 data = click * repeat
             elif bstate & curses.BUTTON1_PRESSED:
                 data = emu.encode_mouse(0, col, row)
+                self._mouse_held = (s, 0)
             elif bstate & curses.BUTTON2_PRESSED:
                 data = emu.encode_mouse(1, col, row)
+                self._mouse_held = (s, 1)
             elif bstate & curses.BUTTON3_PRESSED:
                 data = emu.encode_mouse(2, col, row)
+                self._mouse_held = (s, 2)
             elif bstate & curses.BUTTON1_RELEASED:
                 data = emu.encode_mouse(0, col, row, release=True)
             elif bstate & curses.BUTTON2_RELEASED:
@@ -1327,7 +1371,17 @@ class App:
             elif self.mouse5(bstate):
                 data = emu.encode_mouse(65, col, row)
             elif bstate & curses.REPORT_MOUSE_POSITION:
-                data = emu.encode_mouse(3, col, row, motion=True)
+                if sys.platform == "win32":
+                    # PDCurses rapporte aussi le simple survol.
+                    data = emu.encode_mouse(3, col, row, motion=True)
+                else:
+                    # Mode 1002 : un mouvement implique un bouton tenu.
+                    # Glisser rapide, ncurses a absorbé la pression : elle
+                    # est restituée ici, bouton gauche supposé.
+                    data = emu.encode_mouse(0, col, row)
+                    if emu.mouse_modes & {1002, 1003}:
+                        data += emu.encode_mouse(0, col, row, motion=True)
+                    self._mouse_held = (s, 0)
             else:
                 return
         s.write(data)
