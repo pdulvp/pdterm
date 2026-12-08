@@ -106,6 +106,24 @@ class TestSourisAgent(unittest.TestCase):
         self.event(7, 4, RELEASE)
         self.assertEqual(self.agent.sent, b"\x1b[<0;5;5M\x1b[<0;8;5m")
 
+    def test_mode_1000_pression_absorbee(self):
+        self.agent = Agent(modes=(1000, 1006))
+        self.event(7, 4, MOVE)
+        self.event(11, 4, MOVE)
+        self.event(11, 4, RELEASE)
+        self.assertEqual(self.agent.sent, b"\x1b[<0;8;5M\x1b[<0;12;5m")
+
+    def test_survol_windows_reserve_au_mode_1003(self):
+        cases = (((1000, 1006), b""),
+                 ((1000, 1002, 1006), b""),
+                 ((1000, 1003, 1006), b"\x1b[<35;8;5M"))
+        for modes, attendu in cases:
+            with self.subTest(modes=modes):
+                self.agent = Agent(modes=modes)
+                with mock.patch("sys.platform", "win32"):
+                    self.event(7, 4, MOVE)
+                self.assertEqual(self.agent.sent, attendu)
+
 
 if __name__ == "__main__":
     unittest.main()

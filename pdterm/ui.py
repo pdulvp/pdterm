@@ -1380,7 +1380,10 @@ class App:
                 data = emu.encode_mouse(65, col, row)
             elif bstate & curses.REPORT_MOUSE_POSITION:
                 if sys.platform == "win32":
-                    # PDCurses rapporte aussi le simple survol.
+                    # PDCurses rapporte aussi le simple survol, que seul
+                    # le mode 1003 demande.
+                    if 1003 not in emu.mouse_modes:
+                        return
                     data = emu.encode_mouse(3, col, row, motion=True)
                 else:
                     # Mode 1002 : un mouvement implique un bouton tenu.
