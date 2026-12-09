@@ -14,6 +14,7 @@ import base64
 import curses
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -123,6 +124,68 @@ def _parse_env(text):
             return None, "env : affectation invalide « %s »" % tok
         env[key] = value
     return (env or None), None
+
+
+def _parse_args_spec(text):
+    """Analyse la définition des arguments d'un agent.
+
+    Éléments séparés par des espaces, chacun « NOM » (valeur requise)
+    ou « NOM=défaut » (défaut éventuellement vide). Les guillemets à la
+    façon du shell permettent des défauts avec espaces :
+    « CMD="ls -la" N=3 ». Renvoie ([(nom, défaut ou None)], None) ou
+    (None, erreur).
+    """
+    try:
+        tokens = shlex.split(text or "")
+    except ValueError as e:
+        return None, "arguments : %s" % e
+    spec = []
+    seen = set()
+    for tok in tokens:
+        name, sep, default = tok.partition("=")
+        if not name:
+            return None, "arguments : nom manquant dans « %s »" % tok
+        if not re.fullmatch(r"\w+", name):
+            return None, "arguments : nom invalide « %s »" % name
+        if name in seen:
+            return None, "arguments : « %s » défini deux fois" % name
+        seen.add(name)
+        spec.append((name, default if sep else None))
+    return spec, None
+
+
+def _args_spec(agent):
+    """Arguments définis d'un agent ; liste vide si absente ou invalide."""
+    spec, err = _parse_args_spec(agent.get("args") or "")
+    return spec if err is None else []
+
+
+def _arg_pattern(name):
+    """Motif d'une référence « $NOM » ou « ${NOM} » dans la commande."""
+    return re.compile(r"\$(?:\{%s\}|%s(?!\w))"
+                      % (re.escape(name), re.escape(name)))
+
+
+def _apply_args(command, values):
+    """Commande effective : remplacement en ligne des arguments.
+
+    `values` associe nom → valeur, dans l'ordre de la définition. Chaque
+    « $NOM » ou « ${NOM} » de la commande est remplacé tel quel par la
+    valeur (espaces compris, sans guillemets ajoutés) : c'est à la
+    commande de citer si besoin, ex. bash -c '$CMD'. Les autres
+    variables ($HOME…) restent au shell. Les arguments que la commande
+    ne cite nulle part sont ajoutés à la fin, comme auparavant.
+    """
+    trailing = []
+    for name, value in values.items():
+        pat = _arg_pattern(name)
+        if pat.search(command):
+            command = pat.sub(lambda m: value, command)
+        else:
+            trailing.append(value)
+    if trailing:
+        command = command + " " + " ".join(trailing)
+    return command
 
 
 def _parse_hm(text):
@@ -1537,44 +1600,54 @@ class App:
     def _agent_command(self, ws, agent):
         """Commande effective d'un agent, arguments compris.
 
-        Sans dialogue : les derniers valeurs saisies au lancement sont
-        réutilisées ; à défaut, l'agent part sans ses arguments. C'est
-        la voie des démarrages planifiés, qui ne peuvent pas poser de
-        question.
+        Sans dialogue : les dernières valeurs saisies au lancement sont
+        réutilisées, à défaut les valeurs par défaut des réglages ; s'il
+        manque encore une valeur, l'agent part avec sa commande brute.
+        C'est la voie des démarrages planifiés, qui ne peuvent pas poser
+        de question.
         """
-        spec = (agent.get("args") or "").split()
+        spec = _args_spec(agent)
         if not spec:
             return agent["command"]
         last = self.args_values.get((ws["name"], agent["name"]), {})
-        values = [last.get(a) for a in spec]
-        if any(v is None for v in values):
-            return agent["command"]
-        return agent["command"] + " " + " ".join(values)
+        values = {}
+        for name, default in spec:
+            v = last.get(name, default)
+            if v is None:
+                return agent["command"]
+            values[name] = v
+        return _apply_args(agent["command"], values)
 
     def _ask_agent_args(self, ws, agent, spec):
         """Dialogue des arguments demandés au lancement d'un agent.
 
         Un champ par argument défini dans les réglages, prérempli du
-        dernier usage. Renvoie la commande complète, ou None si
-        annulé — le lancement est alors abandonné.
+        dernier usage, sinon de la valeur par défaut. Un argument sans
+        défaut est requis ; avec un défaut (même vide), il peut rester
+        vide. Renvoie la commande complète, ou None si annulé — le
+        lancement est alors abandonné. `spec` : [(nom, défaut)] ; une
+        simple liste de noms est acceptée.
         """
+        spec = [s if isinstance(s, tuple) else (s, None) for s in spec]
+        names = [n for n, _ in spec]
         title = "Lancement de « %s » — arguments" % agent["name"]
         last = self.args_values.get((ws["name"], agent["name"]), {})
-        initials = [last.get(a, "") for a in spec]
+        initials = [last.get(n, d if d is not None else "")
+                    for n, d in spec]
 
         def validate(vals):
             values = [v[0].strip() for v in vals]
-            for label, v in zip(spec, values):
-                if not v:
+            for (label, default), v in zip(spec, values):
+                if not v and default is None:
                     return ("« %s » est requis" % label, None)
             return (None, values)
 
-        values = self._form(title, list(spec), initials, validate)
+        values = self._form(title, names, initials, validate)
         if values is None:
             return None
-        self.args_values[(ws["name"], agent["name"])] = dict(zip(spec,
-                                                                 values))
-        return agent["command"] + " " + " ".join(values)
+        chosen = dict(zip(names, values))
+        self.args_values[(ws["name"], agent["name"])] = chosen
+        return _apply_args(agent["command"], chosen)
 
     def _start_agent(self, agent=None):
         ws = self._ws()
@@ -1594,7 +1667,7 @@ class App:
         # Arguments demandés dans les réglages : le dialogue les
         # réclame avant chaque lancement manuel.
         command = agent["command"]
-        spec = (agent.get("args") or "").split()
+        spec = _args_spec(agent)
         if spec:
             command = self._ask_agent_args(ws, agent, spec)
             if command is None:
@@ -2191,9 +2264,14 @@ class App:
             env, env_err = _parse_env(vals[3][0].strip())
             if env_err:
                 return (env_err, None)
-            # Arguments demandés au lancement : étiquettes séparées par
-            # des espaces ; vide pour un agent sans paramètre.
+            # Arguments demandés au lancement : « NOM » ou « NOM=défaut »
+            # séparés par des espaces (guillemets pour un défaut avec
+            # espaces), cités dans la commande par $NOM ou ${NOM} ; vide
+            # pour un agent sans paramètre.
             args = vals[4][0].strip()
+            _, args_err = _parse_args_spec(args)
+            if args_err:
+                return (args_err, None)
             if not command:
                 return ("la commande est requise", None)
             if not name:
