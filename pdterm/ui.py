@@ -393,6 +393,7 @@ class App:
         s.timeout(80)
         while self.running:
             self._check_schedules()
+            self._follow_finished_sessions()
             self._autoscroll()
             self._draw()
             ch = self._next_key(s)
@@ -2716,6 +2717,41 @@ class App:
                               texte[c0:c1], curses.A_REVERSE)
             self._safe_addstr(s, jy + 1 + i, jx + 1 + _columns(texte[:c1]),
                               texte[c1:])
+
+    def _follow_finished_sessions(self):
+        """Affiche le journal d'un agent qui vient de se terminer.
+
+        Quand une session de l'agent affiché (ou de l'espace affiché,
+        vue de tous les agents) se termine, la sélection de l'historique
+        passe sur son journal. On attend que le journal soit finalisé
+        (renommé en .log), sans quoi la liste des lancements ne le
+        connaît pas encore. Chaque session n'est suivie qu'une fois :
+        l'utilisateur reste ensuite libre de choisir un autre journal.
+        """
+        for key, sess in list(self.sessions.items()):
+            if sess.is_running() or getattr(sess, "log_followed", False):
+                continue
+            path = getattr(sess, "log_path", None)
+            if path and not os.path.exists(path):
+                continue            # journal pas encore finalisé
+            sess.log_followed = True
+            if not path:
+                continue
+            ws_name, agent_name = key
+            if ws_name != self.selected_ws or self.selected_agent not in (
+                    None, agent_name):
+                continue
+            ws = self.store.get(ws_name)
+            agent = next((a for a in (ws or {}).get("agents", [])
+                          if a["name"] == agent_name), None)
+            if agent is None:
+                continue
+            sel = (agent["id"], os.path.basename(path))
+            if self.launch_sel != sel:
+                self.launch_sel = sel
+                self.launch_scroll = 0
+                self.journal_scroll = 0
+                self.jsel = None
 
     def _ws_launches(self, ws):
         """Tous les lancements de l'espace, agents confondus, du plus
