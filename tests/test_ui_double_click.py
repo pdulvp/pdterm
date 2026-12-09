@@ -33,7 +33,7 @@ class TestDoubleClicAgent(unittest.TestCase):
         self.rect = (0, 0, 20, 10)
 
     def click(self, row, bstate):
-        self.app._click_list(self.rect, ["a1", "a2"], 2, row + 1, "ag",
+        self.app._click_list(self.rect, ["a1", "a2"], 2, 2 * row + 2, "ag",
                              0, bstate)
 
     def test_double_clic_ncurses(self):

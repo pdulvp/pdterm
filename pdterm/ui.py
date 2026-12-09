@@ -129,6 +129,22 @@ def _parse_env(text):
     return (env or None), None
 
 
+def _separator_char(above, below):
+    """Caractère de l'intercalaire entre deux éléments d'une liste.
+
+    ▀ prolonge vers le bas l'élément surligné au-dessus, ▄ prolonge
+    vers le haut celui d'en dessous, █ quand les deux le sont, espace
+    sinon.
+    """
+    if above and below:
+        return "\u2588"
+    if above:
+        return "\u2580"
+    if below:
+        return "\u2584"
+    return " "
+
+
 def _parse_args_spec(text):
     """Analyse la définition des arguments d'un agent.
 
@@ -616,13 +632,27 @@ class App:
         flèches qui ne sélectionnent pas dans la liste des agents.
         """
         _, _, _, h = rect
-        n_vis = max(1, h - (2 if which == "ag" else 1))
+        n_vis = max(1, self._panel_items_visible(
+            h - (2 if which == "ag" else 1)))
         view = getattr(self, which + "_view") + delta
         view = max(0, min(view, max(0, count - n_vis)))
         setattr(self, which + "_view", view)
         cur_name = "ws_cursor" if which == "ws" else "agent_cursor"
         cur = min(max(getattr(self, cur_name), view), view + n_vis - 1)
         setattr(self, cur_name, min(max(0, cur), max(0, count - 1)))
+
+    @staticmethod
+    def _panel_items_visible(rows):
+        """Éléments affichables sur `rows` lignes de liste.
+
+        Un élément occupe deux lignes (intercalaire puis élément), plus
+        l'intercalaire final : (rows - 1) // 2, au moins un élément dès
+        que deux lignes sont libres (l'intercalaire final est alors
+        sacrifié).
+        """
+        if rows < 2:
+            return 0
+        return max(1, (rows - 1) // 2)
 
     @staticmethod
     def _panel_view(view, cursor, count, visible):
@@ -1028,7 +1058,10 @@ class App:
 
     def _click_list(self, rect, names, mx, my, which, view=0, bstate=0):
         y, x, w, h = rect
-        idx = my - y - 1 + view
+        # Deux lignes par élément : l'intercalaire au-dessus d'un
+        # élément lui appartient ; l'intercalaire final ne vise rien.
+        r = my - y - 1
+        idx = (r // 2 + view) if r >= 0 else -1
         if 0 <= idx < len(names):
             if which == "ws":
                 self._select_ws(names[idx])
@@ -2358,7 +2391,8 @@ class App:
         ws_names = self.store.names()
         self.ws_view = self._panel_view(self.ws_view, self.ws_cursor,
                                         len(ws_names),
-                                        lay["ws"][3] - 1)
+                                        self._panel_items_visible(
+                                            lay["ws"][3] - 1))
         self._draw_panel(lay["ws"], "Espaces", ws_names,
                          self.ws_cursor, self.selected_ws,
                          self.focus == "workspaces", self._ws_badge,
@@ -2366,7 +2400,8 @@ class App:
         agents = [a["name"] for a in self._agents()]
         self.ag_view = self._panel_view(self.ag_view, self.agent_cursor,
                                         len(agents),
-                                        lay["ag"][3] - 2)
+                                        self._panel_items_visible(
+                                            lay["ag"][3] - 2))
         self._draw_panel(lay["ag"], "Agents", agents, self.agent_cursor,
                          self.selected_agent, self.focus == "agents",
                          self._agent_badge, plus_action="add_agent",
@@ -2427,23 +2462,38 @@ class App:
             self._safe_addstr(s, y, x + len(title) + 3,
                               "─" * (w - len(title) - 3), orange)
         # Lignes d'éléments : la dernière rangée du panneau reste
-        # réservée aux boutons d'action quand il y en a.
-        n_vis = h - 2 if bottom_buttons else h - 1
-        for i, name in enumerate(items[view:view + n_vis]):
+        # réservée aux boutons d'action quand il y en a. Chaque élément
+        # est précédé d'une ligne d'intercalaire, et le dernier suivi
+        # d'une : l'élément surligné s'y prolonge en demi-blocs (▄ au
+        # dessus, ▀ en dessous), d'où un surlignage sur trois lignes.
+        rows_avail = h - 2 if bottom_buttons else h - 1
+        n_vis = self._panel_items_visible(rows_avail)
+        shown = items[view:view + n_vis]
+        highlighted = []
+        for i, name in enumerate(shown):
             idx = view + i
+            hl = (idx == cursor and focused) or name == selected
+            highlighted.append(hl)
             mark = "\u203a" if name == selected else " "
             line = " %s %s " % (mark, name)
             if badge:
                 line = " %s%s %s" % (mark, badge(name), name)
             line = line[:w].ljust(w)
+            row = y + 2 + 2 * i
             if idx == cursor and focused:
-                self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr(True))
+                self._safe_addstr(s, row, x, line, self._ui_attr(True))
             elif name == selected:
-                self._safe_addstr(s, y + 1 + i, x, line, self._ui_attr())
+                self._safe_addstr(s, row, x, line, self._ui_attr())
             else:
-                self._safe_addstr(s, y + 1 + i, x, line)
-        if not items:
-            self._safe_addstr(s, y + 1, x, " (vide)", curses.A_DIM)
+                self._safe_addstr(s, row, x, line)
+        for k in range(len(shown) + 1):
+            if 2 * k >= rows_avail:
+                break
+            above = k > 0 and highlighted[k - 1]
+            below = k < len(shown) and highlighted[k]
+            ch = _separator_char(above, below)
+            if ch != " ":
+                self._safe_addstr(s, y + 1 + 2 * k, x, ch * w, orange)
         # Boutons d'action sur la dernière ligne du panneau : le bouton
         # seul est orange, l'espace qui suit reste noir.
         if bottom_buttons and h >= 2:
