@@ -30,6 +30,9 @@ from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
 LEFT_WIDTH = 24
 SCROLL_STEP = 3
 
+# Écart maximal entre deux clics sur un agent pour un double clic.
+DOUBLE_CLICK_DELAY = 0.4
+
 # Fin de journal lue pour l'affichage : la molette défile dans ces
 # lignes, au-delà il faut ouvrir le fichier.
 JOURNAL_TAIL_BYTES = 262144
@@ -978,7 +981,7 @@ class App:
             if self._panel_consumed:
                 return
             self._click_list(lay["ag"], [a["name"] for a in self._agents()],
-                             mx, my, "ag", self.ag_view); return
+                             mx, my, "ag", self.ag_view, bstate); return
         sched = lay.get("sched")
         if sched:
             cy, cx, cw, chh = sched
@@ -1023,7 +1026,7 @@ class App:
                     self._delete_schedule()
                 return
 
-    def _click_list(self, rect, names, mx, my, which, view=0):
+    def _click_list(self, rect, names, mx, my, which, view=0, bstate=0):
         y, x, w, h = rect
         idx = my - y - 1 + view
         if 0 <= idx < len(names):
@@ -1038,8 +1041,36 @@ class App:
                 # Cliquer un agent affiche son terminal et y met le
                 # focus, comme Entrée dans la liste.
                 self.focus = "terminal"
+                # Double clic : démarre l'agent (sans effet s'il tourne).
+                if self._agent_double_click(names[idx], bstate):
+                    agent = self._scheduled_agent()
+                    if agent is not None:
+                        self._start_agent(agent)
         else:
             self.focus = "workspaces" if which == "ws" else "agents"
+
+    def _agent_double_click(self, name, bstate, now=None):
+        """Vrai si ce clic sur l'agent `name` complète un double clic.
+
+        ncurses rapporte BUTTON1_DOUBLE_CLICKED quand les deux clics
+        sont rapides ; sinon (pressions et relâchements séparés, ou
+        intervalle de ncurses dépassé) on mesure nous-mêmes l'écart
+        entre deux débuts de clic sur le même agent. Les relâchements
+        et mouvements ne comptent pas.
+        """
+        now = time.monotonic() if now is None else now
+        if bstate & getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0):
+            self._last_agent_click = None
+            return True
+        if not bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            return False
+        last = getattr(self, "_last_agent_click", None)
+        if (last is not None and last[0] == name
+                and now - last[1] <= DOUBLE_CLICK_DELAY):
+            self._last_agent_click = None
+            return True
+        self._last_agent_click = (name, now)
+        return False
 
     def _click_status(self, mx):
         for x0, x1, action in self._buttons:
