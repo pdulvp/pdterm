@@ -127,7 +127,7 @@ class TestFileAttente(unittest.TestCase):
         self.assertTrue(any("FILE D'ATTENTE" in t for t in textes))
         self.assertTrue(any("1. T=1" in t for t in textes))
         self.assertTrue(any("2. T=2" in t for t in textes))
-        # Clic sur la première ligne : retirée.
+        # Clic sur la première ligne : sélectionnée, puis Suppr.
         _, _, _, (qy, qx, qw, qh) = self.app._history_panels(
             self.app._layout()["term"])
         original = curses.getmouse
@@ -137,8 +137,42 @@ class TestFileAttente(unittest.TestCase):
             self.app._handle_mouse()
         finally:
             curses.getmouse = original
+        self.assertEqual(self.app.queue_sel["label"], "T=1")
+        self.app._handle_key(curses.KEY_DC)
         self.assertEqual([i["label"] for i in self.app.queue[self.a1["id"]]],
                          ["T=2"])
+        self.assertEqual(self.app.queue_sel["label"], "T=2")
+        self.app._handle_key(curses.KEY_DC)
+        self.assertEqual(self.app.queue, {})
+        self.assertIsNone(self.app.queue_sel)
+
+    def test_pageup_pagedown_deplacent(self):
+        self.valeurs = ["5", "1", "2", "3"]
+        self.app._start_agent(self.a1)
+        for _ in range(3):
+            self.app._enqueue_agent()
+        self.app.history_forced = ("ws1", "a1")
+        self.app.focus = "terminal"
+        labels = lambda: [i["label"] for i in self.app.queue[self.a1["id"]]]
+        self.app._click_queue(0)
+        self.app._handle_key(curses.KEY_NPAGE)
+        self.assertEqual(labels(), ["T=2", "T=1", "T=3"])
+        self.app._handle_key(curses.KEY_NPAGE)
+        self.app._handle_key(curses.KEY_NPAGE)     # déjà en bas
+        self.assertEqual(labels(), ["T=2", "T=3", "T=1"])
+        self.app._handle_key(curses.KEY_PPAGE)
+        self.assertEqual(labels(), ["T=2", "T=1", "T=3"])
+        # Rien n'est parti vers l'agent.
+        self.assertTrue(self.session().is_running())
+
+    def test_sans_selection_les_touches_ne_font_rien(self):
+        self.valeurs = ["5", "1"]
+        self.app._start_agent(self.a1)
+        self.app._enqueue_agent()
+        self.app.history_forced = ("ws1", "a1")
+        self.app.focus = "terminal"
+        self.app._handle_key(curses.KEY_DC)
+        self.assertEqual(len(self.app.queue[self.a1["id"]]), 1)
 
     def test_titre_du_terminal(self):
         self.valeurs = ["5", "1"]

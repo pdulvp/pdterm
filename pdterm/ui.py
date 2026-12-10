@@ -294,6 +294,9 @@ class App:
         # part quand le lancement en cours se termine. En mémoire
         # seulement, comme les sessions.
         self.queue = {}
+        # Lancement sélectionné dans le panneau de la file (l'élément
+        # lui-même) : PgUp/PgDown le déplacent, Suppr le retire.
+        self.queue_sel = None
         self.scroll_offset = 0
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
@@ -719,6 +722,10 @@ class App:
         if self.focus == "terminal":
             if isinstance(ch, int) and ch == curses.KEY_BTAB:
                 self.focus = "agents"
+                return
+            # Vue historique avec un lancement de la file sélectionné :
+            # PgUp/PgDown le déplacent, Suppr le retire.
+            if self._queue_key(ch):
                 return
             # Agent arrêté : [w] bascule le repli du journal.
             if ch == "w" and self._journal_view_visible():
@@ -3070,24 +3077,57 @@ class App:
             self._safe_addstr(s, y + 1 + i, x, line[:w])
 
     def _click_queue(self, row):
-        """Clic sur la ligne `row` de la file : retire ce lancement,
-        après confirmation."""
+        """Clic sur la ligne `row` de la file : sélectionne ce lancement
+        (PgUp/PgDown pour le déplacer, Suppr pour le retirer)."""
         ws = self._ws()
         if ws is None:
             return
         agent = self._scheduled_agent() if self.selected_agent else None
         items = self._queue_items(ws, agent)
-        if not 0 <= row < len(items):
-            return
-        agent_id, rank, item = items[row]
-        if not self._confirm("Retirer « %s » de la file d'attente ?"
-                             % item["label"]):
-            return
-        queued = self.queue.get(agent_id, [])
-        if rank < len(queued) and queued[rank] is item:
-            queued.pop(rank)
-            if not queued:
-                self.queue.pop(agent_id, None)
+        if 0 <= row < len(items):
+            self.queue_sel = items[row][2]
+            self.focus = "terminal"
+        else:
+            self.queue_sel = None
+
+    def _queue_position(self):
+        """(file de l'agent, rang) du lancement sélectionné, ou None."""
+        if self.queue_sel is None:
+            return None
+        for items in self.queue.values():
+            for i, item in enumerate(items):
+                if item is self.queue_sel:
+                    return items, i
+        self.queue_sel = None       # parti ou retiré entre-temps
+        return None
+
+    def _queue_key(self, ch):
+        """PgUp/PgDown/Suppr sur le lancement sélectionné de la file.
+
+        Le déplacement reste dans la file de son agent. Renvoie True si
+        la touche a été consommée.
+        """
+        if not isinstance(ch, int) or ch not in (
+                curses.KEY_PPAGE, curses.KEY_NPAGE, curses.KEY_DC):
+            return False
+        if not self._journal_view_visible():
+            return False
+        pos = self._queue_position()
+        if pos is None:
+            return False
+        items, i = pos
+        if ch == curses.KEY_DC:
+            items.pop(i)
+            self.queue_sel = (items[min(i, len(items) - 1)]
+                              if items else None)
+            for agent_id, queued in list(self.queue.items()):
+                if not queued:
+                    del self.queue[agent_id]
+            return True
+        j = i - 1 if ch == curses.KEY_PPAGE else i + 1
+        if 0 <= j < len(items):
+            items[i], items[j] = items[j], items[i]
+        return True
 
     def _draw_queue(self, rect, ws, agent=None):
         """Panneau de la file d'attente : lancements prévus après celui
@@ -3099,6 +3139,7 @@ class App:
         self._safe_addstr(s, y, x, title, orange)
         self._safe_addstr(s, y, x + len(title),
                           "─" * max(0, w - len(title)), orange)
+        self._queue_position()      # oublie une sélection disparue
         items = self._queue_items(ws, agent)
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(vide)", curses.A_DIM)
@@ -3108,7 +3149,11 @@ class App:
             if agent is None:
                 label = "%s  %s" % (self._agent_name(agent_id), label)
             line = " %d. %s" % (rank + 1, label)
-            self._safe_addstr(s, y + 1 + i, x, line[:w])
+            if item is self.queue_sel:
+                self._safe_addstr(s, y + 1 + i, x, line[:w].ljust(w),
+                                  self._ui_attr())
+            else:
+                self._safe_addstr(s, y + 1 + i, x, line[:w])
 
     def _ws_notifications(self, ws):
         """Notifications de tous les agents de l'espace, les plus
