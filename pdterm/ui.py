@@ -288,6 +288,12 @@ class App:
         # tourne : clic droit dans la liste des agents. Revenir à son
         # terminal : clic gauche sur l'agent, Entrée ou Échap.
         self.history_forced = None
+        # File d'attente des lancements : identifiant d'agent ->
+        # [{"command", "label"}]. Un agent en cours qu'on relance (bouton
+        # Démarrer, double clic, [f]) y range la nouvelle commande ; elle
+        # part quand le lancement en cours se termine. En mémoire
+        # seulement, comme les sessions.
+        self.queue = {}
         self.scroll_offset = 0
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
@@ -417,6 +423,7 @@ class App:
         while self.running:
             self._check_schedules()
             self._follow_finished_sessions()
+            self._run_queues()
             self._autoscroll()
             self._draw()
             ch = self._next_key(s)
@@ -820,6 +827,8 @@ class App:
             self._edit_agent()
         elif ch == "d":
             self._duplicate_agent()
+        elif ch == "f":
+            self._enqueue_agent()
         elif isinstance(ch, int) and ch == curses.KEY_DC:
             self._delete_agent()
         elif ch == "s":
@@ -1439,7 +1448,7 @@ class App:
         notification n'y est pas interactive.
         """
         lay = self._layout()
-        lstr, nstr, logr = self._history_panels(lay["term"])
+        lstr, nstr, logr, qstr = self._history_panels(lay["term"])
         if self._motion_seule(bstate):
             jy, jx, jw, jh = logr
             if self.jsel is None:
@@ -1466,6 +1475,11 @@ class App:
             return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
+            return
+        qy, qx, qw, qh = qstr
+        if qx <= mx < qx + qw and qy <= my < qy + qh:
+            if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                self._click_queue(my - qy - 1)
             return
         jy, jx, jw, jh = logr
         if jx <= mx < jx + jw and jy <= my < jy + jh:
@@ -1776,6 +1790,8 @@ class App:
         key = (ws["name"], agent["name"])
         old = self.sessions.get(key)
         if old is not None and old.is_running():
+            # Déjà en cours : le nouveau lancement attend son tour.
+            self._enqueue_agent(ws, agent)
             return
         # Arguments demandés dans les réglages : le dialogue les
         # réclame avant chaque lancement manuel.
@@ -1792,6 +1808,82 @@ class App:
         self._sync_ws_cursor()
         self.scroll_offset = 0
         self._say("agent « %s » démarré" % agent["name"])
+
+    def _enqueue_agent(self, ws=None, agent=None):
+        """Ajoute un lancement de l'agent à sa file d'attente.
+
+        Les arguments définis sont demandés comme pour un démarrage ; le
+        lancement partira quand la session en cours sera terminée. Un
+        agent arrêté démarre tout de suite, la file n'a pas lieu d'être.
+        """
+        ws = ws or self._ws()
+        if ws is None:
+            return
+        if agent is None:
+            agents = self._agents()
+            if not agents:
+                self._say("aucun agent dans cet espace")
+                return
+            agent = agents[min(self.agent_cursor, len(agents) - 1)]
+        sess = self.sessions.get((ws["name"], agent["name"]))
+        if sess is None or not sess.is_running():
+            self._start_agent(agent)
+            return
+        command = agent["command"]
+        label = command
+        spec = _args_spec(agent)
+        if spec:
+            command = self._ask_agent_args(ws, agent, spec)
+            if command is None:
+                return
+            values = self.args_values.get((ws["name"], agent["name"]), {})
+            label = " ".join("%s=%s" % (n, values.get(n, ""))
+                             for n, _ in spec)
+        items = self.queue.setdefault(agent["id"], [])
+        items.append({"command": command, "label": label})
+        self._say("« %s » en file d'attente (%d en attente)"
+                  % (agent["name"], len(items)))
+
+    def _run_queues(self):
+        """Démarre le lancement suivant des agents dont la session est
+        finie. On attend que le journal du lancement fini soit finalisé :
+        il reste ainsi consultable, et l'historique a pu le montrer."""
+        for agent_id, items in list(self.queue.items()):
+            found = None
+            for ws in self.store.workspaces:
+                for a in ws["agents"]:
+                    if a["id"] == agent_id:
+                        found = (ws, a)
+            if found is None or not items:
+                del self.queue[agent_id]
+                continue
+            ws, agent = found
+            sess = self.sessions.get((ws["name"], agent["name"]))
+            if sess is not None:
+                if sess.is_running():
+                    continue
+                path = getattr(sess, "log_path", None)
+                if path and not os.path.exists(path):
+                    continue
+            item = items.pop(0)
+            if not items:
+                del self.queue[agent_id]
+            if self._spawn_session(ws, agent, command=item["command"]):
+                if (ws["name"], agent["name"]) == (self.selected_ws,
+                                                   self.selected_agent):
+                    self.scroll_offset = 0
+                self._say("agent « %s » relancé depuis la file d'attente"
+                          % agent["name"])
+
+    def _queue_items(self, ws, agent=None):
+        """Lancements en attente : de l'agent, ou de tout l'espace.
+        [(identifiant agent, rang, élément)]."""
+        agents = [agent] if agent is not None else ws["agents"]
+        out = []
+        for a in agents:
+            for i, item in enumerate(self.queue.get(a["id"], [])):
+                out.append((a["id"], i, item))
+        return out
 
     def _stop_agent(self):
         s = self._current_session()
@@ -2126,6 +2218,9 @@ class App:
                              % self.selected_agent):
             return
         key = (self.selected_ws, self.selected_agent)
+        agent = self._scheduled_agent()
+        if agent is not None:
+            self.queue.pop(agent["id"], None)
         if key in self.sessions:
             self.sessions[key].kill()
             del self.sessions[key]
@@ -2636,6 +2731,10 @@ class App:
         btn = "[Copier]"
         bx = tx + tw - len(btn)
         title = " TERMINAL "
+        current = self._scheduled_agent()
+        waiting = len(self.queue.get(current["id"], [])) if current else 0
+        if waiting:
+            title = " TERMINAL · %d EN ATTENTE " % waiting
         orange = self._ui_orange_attr()
         self._safe_addstr(s, ty, tx, title, orange)
         self._safe_addstr(s, ty, tx + len(title),
@@ -2716,13 +2815,16 @@ class App:
         return (ty, tx, tw, h1), (ty + h1, tx, tw, th - h1)
 
     def _history_panels(self, rect):
-        """Trois panneaux : lancements à gauche, notifications à droite
-        en haut, journal en bas sur toute la largeur."""
+        """Quatre panneaux : en haut lancements, notifications et file
+        d'attente côte à côte ; journal en bas sur toute la largeur.
+        Renvoie (lancements, notifications, journal, file)."""
         (ly, lx, lw, lh), logr = self._history_rects(rect)
-        wl = lw // 2
+        wl = lw * 2 // 5
+        wn = (lw - wl) // 2
         return ((ly, lx, wl, lh),
-                (ly, lx + wl, lw - wl, lh),
-                logr)
+                (ly, lx + wl, wn, lh),
+                logr,
+                (ly, lx + wl + wn, lw - wl - wn, lh))
 
     def _draw_history(self, rect):
         """Vue d'un agent arrêté, ou de l'espace sans agent sélectionné.
@@ -2759,7 +2861,7 @@ class App:
             self.launch_scroll = 0
             self.journal_scroll = 0
             self.jsel = None
-        lstr, nstr, logr = self._history_panels(rect)
+        lstr, nstr, logr, qstr = self._history_panels(rect)
         ly, lx, lw, lh = lstr
         # La fenêtre des lancements reste ancrée : un défilement au-delà
         # des bornes est ramené à la dernière page utile.
@@ -2806,6 +2908,8 @@ class App:
                 self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
         # Panneau du haut droit : les notifications.
         self._draw_notifications(nstr, agent)
+        # À sa droite : la file d'attente.
+        self._draw_queue(qstr, ws, agent)
         # Panneau du bas : journal du lancement choisi.
         jy, jx, jw, jh = logr
         if jh < 2:
@@ -2963,6 +3067,47 @@ class App:
                 line = " %s %-10s %-12s %s" % (
                     time.strftime("%H:%M:%S", time.localtime(ts)), status,
                     name, message)
+            self._safe_addstr(s, y + 1 + i, x, line[:w])
+
+    def _click_queue(self, row):
+        """Clic sur la ligne `row` de la file : retire ce lancement,
+        après confirmation."""
+        ws = self._ws()
+        if ws is None:
+            return
+        agent = self._scheduled_agent() if self.selected_agent else None
+        items = self._queue_items(ws, agent)
+        if not 0 <= row < len(items):
+            return
+        agent_id, rank, item = items[row]
+        if not self._confirm("Retirer « %s » de la file d'attente ?"
+                             % item["label"]):
+            return
+        queued = self.queue.get(agent_id, [])
+        if rank < len(queued) and queued[rank] is item:
+            queued.pop(rank)
+            if not queued:
+                self.queue.pop(agent_id, None)
+
+    def _draw_queue(self, rect, ws, agent=None):
+        """Panneau de la file d'attente : lancements prévus après celui
+        en cours, dans l'ordre. Un clic sur une ligne la retire."""
+        s = self.stdscr
+        y, x, w, h = rect
+        orange = self._ui_orange_attr()
+        title = " FILE D'ATTENTE "
+        self._safe_addstr(s, y, x, title, orange)
+        self._safe_addstr(s, y, x + len(title),
+                          "─" * max(0, w - len(title)), orange)
+        items = self._queue_items(ws, agent)
+        if not items:
+            self._safe_addstr(s, y + 1, x + 1, "(vide)", curses.A_DIM)
+            return
+        for i, (agent_id, rank, item) in enumerate(items[:h - 1]):
+            label = item["label"]
+            if agent is None:
+                label = "%s  %s" % (self._agent_name(agent_id), label)
+            line = " %d. %s" % (rank + 1, label)
             self._safe_addstr(s, y + 1 + i, x, line[:w])
 
     def _ws_notifications(self, ws):
