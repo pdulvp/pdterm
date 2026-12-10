@@ -87,3 +87,72 @@ class TestDuplication(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBarreEtat(unittest.TestCase):
+    """Barre d'état selon le focus : espaces ou agent."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        self.store.add_agent("ws1", "a1", "true")
+        self.app = App(None, self.store)
+        self.app.colors_n = 256
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+
+        class Ecran:
+            calls = []
+
+            def erase(s):
+                pass
+
+            def getmaxyx(s):
+                return (30, 80)
+
+            def addstr(s, y, x, t, a=0):
+                s.calls.append((y, x, str(t)))
+
+            def refresh(s):
+                pass
+
+        self.scr = Ecran()
+        self.app.stdscr = self.scr
+
+    def barre(self):
+        self.scr.calls = []
+        self.app._draw()
+        return "".join(t for y, x, t in self.scr.calls if y == 29)
+
+    def test_focus_agents(self):
+        self.app.focus = "agents"
+        b = self.barre()
+        for etiquette in ("[N]ouveau", "[D]upliquer", "[Suppr]", "[F]ile",
+                          "[Q]uitter"):
+            self.assertIn(etiquette, b)
+        self.assertNotIn("[A]", b)
+
+    def test_focus_espaces(self):
+        self.app.focus = "workspaces"
+        b = self.barre()
+        self.assertIn("[A]jouter", b)
+        self.assertNotIn("[D]upliquer", b)
+
+    def test_clic_dupliquer(self):
+        self.app.focus = "agents"
+        self.barre()
+        x0 = next(x0 for x0, x1, a in self.app._buttons if a == "duplicate")
+        self.app._click_status(x0)
+        self.assertEqual([a["name"] for a in self.store.get("ws1")["agents"]],
+                         ["a1", "a1 copie"])
+
+    def test_suppr_depuis_le_terminal_vise_l_agent(self):
+        self.app.focus = "terminal"
+        self.barre()
+        visé = []
+        self.app._delete_agent = lambda: visé.append("agent")
+        self.app._delete_workspace = lambda: visé.append("espace")
+        x0 = next(x0 for x0, x1, a in self.app._buttons if a == "delete")
+        self.app._click_status(x0)
+        self.assertEqual(visé, ["agent"])

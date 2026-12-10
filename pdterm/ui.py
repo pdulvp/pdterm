@@ -1175,19 +1175,23 @@ class App:
                 elif action == "ws":
                     self._add_workspace()
                 elif action == "rename":
-                    if self.focus == "agents":
+                    if self.focus != "workspaces":
                         self._edit_agent()
                     else:
                         self._edit_workspace()
                 elif action == "delete":
-                    if self.focus == "agents":
+                    if self.focus != "workspaces":
                         self._delete_agent()
                     else:
                         self._delete_workspace()
                 elif action == "agent":
                     self._add_agent()
+                elif action == "duplicate":
+                    self._duplicate_agent()
                 elif action == "start":
                     self._toggle_agent()
+                elif action == "queue":
+                    self._enqueue_agent()
                 return
 
     def _click_terminal(self, mx, my, bstate):
@@ -3337,18 +3341,28 @@ class App:
             # ignorés pendant ce temps (_buttons vide).
             self._safe_addstr(s, sy, 1, msg[:sw - 2])
             return
-        buttons = [
-            ("a", "espace", "ws"),
-            ("r", "réglages", "rename"),
-            ("suppr", "supprimer", "delete"),
-            ("n", "agent", "agent"),
-            ("s", "start/stop", "start"),
-            ("q", "quitter", "quit"),
-        ]
+        # Raccourcis du focus courant : ceux des espaces, sinon ceux de
+        # l'agent sélectionné (le terminal les reprend, cliquables).
+        if self.focus == "workspaces":
+            buttons = [
+                ("A", "jouter", "ws"),
+                ("R", "enommer", "rename"),
+                ("Suppr", "", "delete"),
+                ("Q", "uitter", "quit"),
+            ]
+        else:
+            buttons = [
+                ("N", "ouveau", "agent"),
+                ("R", "églages", "rename"),
+                ("D", "upliquer", "duplicate"),
+                ("Suppr", "", "delete"),
+                ("S", "tart", "start"),
+                ("F", "ile", "queue"),
+                ("Q", "uitter", "quit"),
+            ]
         x = 0
         for key, label, action in buttons:
-            text = " [%s]%s " % (key.capitalize() if len(key) > 1
-                                 else key.upper(), label)
+            text = " [%s]%s " % (key, label)
             self._safe_addstr(s, sy, x, text, curses.A_REVERSE)
             self._buttons.append((x, x + len(text), action))
             x += len(text)
@@ -3358,7 +3372,10 @@ class App:
             hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'espace"
         else:
             hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'agent"
-        tail = hint
-        self._safe_addstr(s, sy, max(x, sw - len(tail) - 1), tail, curses.A_DIM)
+        # L'aide cède la place aux boutons sur un écran étroit.
+        avail = sw - x - 2
+        tail = hint if len(hint) <= avail else ""
+        if tail:
+            self._safe_addstr(s, sy, sw - len(tail) - 1, tail, curses.A_DIM)
         if msg:
             self._safe_addstr(s, sy, x + 1, msg[:sw - x - len(tail) - 3])
