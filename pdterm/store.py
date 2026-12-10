@@ -291,6 +291,41 @@ class Store:
         })
         self._save()
 
+    def duplicate_agent(self, ws_name, agent_name):
+        """Copie un agent juste après l'original ; renvoie le nouveau nom.
+
+        Commande, dossier, env et arguments sont copiés ; la copie reçoit
+        un nouvel identifiant (journaux séparés) et aucune planification,
+        pour ne pas doubler les lancements planifiés. Nom : « nom copie »,
+        puis « nom copie 2 », « nom copie 3 »… jusqu'à un nom libre.
+        """
+        ws = self.get(ws_name)
+        if ws is None:
+            raise ValueError("workspace inconnu : %s" % ws_name)
+        for i, a in enumerate(ws["agents"]):
+            if a["name"] == agent_name:
+                break
+        else:
+            raise ValueError("agent inconnu : %s" % agent_name)
+        taken = {x["name"] for x in ws["agents"]}
+        new_name = "%s copie" % agent_name
+        n = 2
+        while new_name in taken:
+            new_name = "%s copie %d" % (agent_name, n)
+            n += 1
+        env = a.get("env")
+        ws["agents"].insert(i + 1, {
+            "id": self._unused_id(),
+            "name": new_name,
+            "command": a["command"],
+            "cwd": a.get("cwd") or None,
+            "env": dict(env) if env else None,
+            "args": a.get("args") or None,
+            "schedule": None,
+        })
+        self._save()
+        return new_name
+
     def update_agent(self, ws_name, old_name, new_name, command,
                      cwd=None, env=None, args=None):
         """Modifie nom, commande, dossier, env et arguments d'un agent."""

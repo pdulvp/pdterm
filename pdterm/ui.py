@@ -771,7 +771,7 @@ class App:
             self._add_workspace()
         elif ch == "r":
             self._edit_workspace()
-        elif ch == "d":
+        elif isinstance(ch, int) and ch == curses.KEY_DC:
             self._delete_workspace()
 
     def _key_agents(self, ch):
@@ -808,6 +808,8 @@ class App:
         elif ch == "r":
             self._edit_agent()
         elif ch == "d":
+            self._duplicate_agent()
+        elif isinstance(ch, int) and ch == curses.KEY_DC:
             self._delete_agent()
         elif ch == "s":
             self._toggle_agent()
@@ -2048,6 +2050,28 @@ class App:
         else:
             self._say("réglages enregistrés")
 
+    def _duplicate_agent(self):
+        """Duplique l'agent pointé et sélectionne la copie.
+
+        La copie arrive juste sous l'original, arrêtée et sans
+        planification ; [r] permet ensuite de la renommer ou de la régler.
+        """
+        agents = self._agents()
+        if not agents or self.selected_ws is None:
+            self._say("sélectionnez un agent")
+            return
+        name = agents[min(self.agent_cursor, len(agents) - 1)]["name"]
+        try:
+            new = self.store.duplicate_agent(self.selected_ws, name)
+        except ValueError as e:
+            self._say(str(e))
+            return
+        self.selected_agent = new
+        self.agent_cursor = [a["name"] for a in self._agents()].index(new)
+        self._sync_ws_cursor()
+        self._say("agent « %s » dupliqué en « %s » — [r] pour le régler"
+                  % (name, new))
+
     def _delete_agent(self):
         if self.selected_agent is None:
             self._say("sélectionnez un agent")
@@ -3077,14 +3101,15 @@ class App:
         buttons = [
             ("a", "espace", "ws"),
             ("r", "réglages", "rename"),
-            ("d", "supprimer", "delete"),
+            ("suppr", "supprimer", "delete"),
             ("n", "agent", "agent"),
             ("s", "start/stop", "start"),
             ("q", "quitter", "quit"),
         ]
         x = 0
         for key, label, action in buttons:
-            text = " [%s]%s " % (key.upper(), label)
+            text = " [%s]%s " % (key.capitalize() if len(key) > 1
+                                 else key.upper(), label)
             self._safe_addstr(s, sy, x, text, curses.A_REVERSE)
             self._buttons.append((x, x + len(text), action))
             x += len(text)
