@@ -284,6 +284,10 @@ class App:
         # le curseur à l'écran, et déplacé à la molette.
         self.ws_view = 0
         self.ag_view = 0
+        # Agent (espace, nom) dont l'historique est affiché alors qu'il
+        # tourne : clic droit dans la liste des agents. Revenir à son
+        # terminal : clic gauche sur l'agent, Entrée ou Échap.
+        self.history_forced = None
         self.scroll_offset = 0
         self.clipboard = ""
         self.selection = None       # ((col, y_depuis_bas), (col, y_depuis_bas))
@@ -516,7 +520,13 @@ class App:
         """Vrai si la vue historique (et son journal) est affichée :
         l'agent sélectionné n'a pas de session en cours."""
         sess = self._current_session()
-        return sess is None or not sess.is_running()
+        return (sess is None or not sess.is_running()
+                or self._history_forced_here())
+
+    def _history_forced_here(self):
+        """Vrai si l'historique de l'agent affiché est forcé (clic droit)."""
+        return (self.history_forced is not None and self.history_forced
+                == (self.selected_ws, self.selected_agent))
 
     def _copy_system_clipboard(self, text):
         """Copie système : OSC 52 d'abord, outils natifs ensuite.
@@ -800,6 +810,7 @@ class App:
                                     and ch == curses.KEY_ENTER):
             if agents:
                 self.selected_agent = agents[self.agent_cursor]["name"]
+                self.history_forced = None
                 self._sync_ws_cursor()
                 self.focus = "terminal"
                 self._fit_displayed()
@@ -853,7 +864,7 @@ class App:
         if self.focus != "terminal":
             return
         s = self._current_session()
-        if s is None or not s.is_running():
+        if s is None or not s.is_running() or self._history_forced_here():
             return
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         text = text.replace("\n", "\r")
@@ -864,6 +875,13 @@ class App:
 
     def _terminal_key(self, ch):
         s = self._current_session()
+        if s is not None and s.is_running() and self._history_forced_here():
+            # Historique d'un agent en cours : la saisie ne part pas au
+            # PTY ; Entrée ou Échap ramènent à son terminal.
+            if ch in ("\r", "\n", "\x1b") or ch == curses.KEY_ENTER:
+                self.history_forced = None
+                self._fit_displayed()
+            return
         if s is None or not s.is_running():
             # Agent arrêté : Entrée ou s le démarre, le reste rappelle
             # comment faire — mais ne quitte jamais ce focus.
@@ -1009,6 +1027,11 @@ class App:
                 self._wheel_panel("ag", lay["ag"],
                                   len(self._agents()), +1)
                 return
+            if bstate & (curses.BUTTON3_PRESSED | curses.BUTTON3_CLICKED
+                          | curses.BUTTON3_RELEASED):
+                if not bstate & curses.BUTTON3_RELEASED:
+                    self._right_click_agent(lay["ag"], mx, my)
+                return
             self._click_panel_button(my, mx)
             if self._panel_consumed:
                 return
@@ -1071,6 +1094,7 @@ class App:
             else:
                 self.agent_cursor = idx
                 self.selected_agent = names[idx]
+                self.history_forced = None
                 self._sync_ws_cursor()
                 self._fit_displayed()
                 # Cliquer un agent affiche son terminal et y met le
@@ -1083,6 +1107,26 @@ class App:
                         self._start_agent(agent)
         else:
             self.focus = "workspaces" if which == "ws" else "agents"
+
+    def _right_click_agent(self, rect, mx, my):
+        """Clic droit sur un agent : le sélectionne et affiche son
+        historique (lancements et journal), même s'il tourne.
+
+        Pour un agent arrêté, c'est la vue habituelle. Le terminal de
+        l'agent en cours revient par un clic gauche, Entrée ou Échap.
+        """
+        y = rect[0]
+        r = my - y - 1
+        names = [a["name"] for a in self._agents()]
+        idx = (r // 2 + self.ag_view) if r >= 0 else -1
+        if not 0 <= idx < len(names):
+            return
+        self.agent_cursor = idx
+        self.selected_agent = names[idx]
+        self._sync_ws_cursor()
+        self.history_forced = (self.selected_ws, names[idx])
+        self.selection = None
+        self.focus = "terminal"
 
     def _agent_double_click(self, name, bstate, now=None):
         """Vrai si ce clic sur l'agent `name` complète un double clic.
@@ -1148,7 +1192,7 @@ class App:
         if not (tx <= mx < tx + tw and ty <= my < ty + th):
             return
         s = self._current_session()
-        if s is None or not s.is_running():
+        if self._journal_view_visible():
             # Vue historique : clics et glisser du journal (le mouvement
             # seul n'y a d'effet que pendant un glisser engagé).
             self._click_history(mx, my, bstate)
@@ -1638,6 +1682,8 @@ class App:
         # La vue historique disparaît : une sélection du journal ne
         # doit pas survivre, [c] doit de nouveau transmettre la lettre.
         self.jsel = None
+        if self.history_forced == key:
+            self.history_forced = None
         w, h = self._term_size()
         # Le port effectif de notification est exporté aux agents (une
         # variable d'environnement posée dans les réglages a priorité).
@@ -2578,8 +2624,9 @@ class App:
         s = self.stdscr
         ty, tx, tw, th = rect
         sess = self._current_session()
-        if sess is None or not sess.is_running():
-            # Agent arrêté : derniers lancements et journal.
+        if self._journal_view_visible():
+            # Agent arrêté, ou historique demandé par clic droit :
+            # derniers lancements et journal.
             self._draw_history(rect)
             return
         # Ligne de titre : bouton [Copier] pour la sélection, comme [c]
@@ -2771,6 +2818,8 @@ class App:
                                  label)
         if sess is not None and not sess.is_running():
             label += " — terminé (code %s)" % sess.exit_code
+        elif sess is not None and self._history_forced_here():
+            label += " — agent en cours, Entrée : terminal"
         text = ""
         if self.launch_sel:
             text = _strip_ansi(read_launch_tail(ws["id"],
