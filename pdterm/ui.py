@@ -129,6 +129,38 @@ def _parse_env(text):
     return (env or None), None
 
 
+# Questions posées par un agent qui attend une réponse : invites y/n,
+# menus de confirmation (claude, opencode, vibe…). Cherchées dans les
+# dernières lignes non vides de l'écran, seulement quand l'agent est
+# au repos.
+WAITING_PATTERNS = re.compile(
+    r"\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|\by/n\b"
+    r"|do you want to|would you like to|proceed\s*\?|continue\s*\?"
+    r"|press enter|\ballow\b.*\?|\bapprove\b|\u276f\s*1\.",
+    re.IGNORECASE)
+WAITING_LINES = 12
+
+# Activité des agents : un passage au repos n'est confirmé qu'après ce
+# délai (la sortie arrive par rafales), et n'est notifié qu'après un
+# travail d'au moins ACTIVITY_MIN_BUSY secondes.
+ACTIVITY_IDLE_CONFIRM = 2.0
+ACTIVITY_MIN_BUSY = 5.0
+
+
+def _screen_waiting(lines):
+    """Vrai si les dernières lignes non vides de l'écran posent une
+    question à l'utilisateur. `lines` : lignes de cellules de
+    l'émulateur (le premier champ d'une cellule est son caractère)."""
+    texts = []
+    for row in reversed(lines):
+        text = "".join(c[0] for c in row).strip()
+        if text:
+            texts.append(text)
+            if len(texts) >= WAITING_LINES:
+                break
+    return any(WAITING_PATTERNS.search(t) for t in texts)
+
+
 def _separator_char(above, below):
     """Caractère de l'intercalaire entre deux éléments d'une liste.
 
@@ -427,6 +459,7 @@ class App:
             self._check_schedules()
             self._follow_finished_sessions()
             self._run_queues()
+            self._watch_activity()
             self._autoscroll()
             self._draw()
             ch = self._next_key(s)
@@ -1886,6 +1919,57 @@ class App:
                 self._say("agent « %s » relancé depuis la file d'attente"
                           % agent["name"])
 
+    def _watch_activity(self):
+        """Suit l'activité des agents en cours : occupé, au repos, ou en
+        attente d'une réponse (question à l'écran).
+
+        Un agent qui a travaillé au moins ACTIVITY_MIN_BUSY secondes puis
+        passe au repos, ou qui se met à attendre une réponse, produit
+        une notification interne (panneau et popup) — sauf l'agent dont
+        le terminal est affiché, qu'on a déjà sous les yeux. Le repos
+        n'est confirmé qu'après ACTIVITY_IDLE_CONFIRM secondes de calme.
+        """
+        now = time.monotonic()
+        shown = None if self._journal_view_visible() else \
+            self._current_session()
+        for (ws_name, agent_name), sess in list(self.sessions.items()):
+            if not sess.is_running():
+                continue
+            state = getattr(sess, "activity", None)
+            if sess.is_busy():
+                if state != "busy":
+                    sess.activity = "busy"
+                    sess.busy_since = now
+                sess.quiet_since = None
+                continue
+            if getattr(sess, "quiet_since", None) is None:
+                sess.quiet_since = now
+            if now - sess.quiet_since < ACTIVITY_IDLE_CONFIRM:
+                continue
+            with sess.view() as emu:
+                waiting = _screen_waiting(emu.visible_lines())
+            new = "waiting" if waiting else "idle"
+            if new == state:
+                continue
+            worked = (state == "busy" and now - getattr(
+                sess, "busy_since", now) >= ACTIVITY_MIN_BUSY)
+            sess.activity = new
+            if sess is shown or not (new == "waiting" or worked):
+                continue
+            agent = None
+            ws = self.store.get(ws_name)
+            for a in (ws or {}).get("agents", []):
+                if a["name"] == agent_name:
+                    agent = a
+            if agent is None:
+                continue
+            if new == "waiting":
+                self.notifications.add(agent["id"], "attente",
+                                       "attend une réponse")
+            else:
+                self.notifications.add(agent["id"], "repos",
+                                       "a fini de travailler")
+
     def _queue_items(self, ws, agent=None):
         """Lancements en attente : de l'agent, ou de tout l'espace.
         [(identifiant agent, rang, élément)]."""
@@ -2614,6 +2698,8 @@ class App:
                 frame = (int(time.monotonic() * self.SPINNER_FPS)
                          % len(self.SPINNER))
                 return self.SPINNER[frame]
+            if getattr(sess, "activity", None) == "waiting":
+                return "?"          # attend une réponse
             return "\u25cf"     # ● en cours, au repos
         return "\u00d7"         # × terminé
 
