@@ -17,8 +17,13 @@ l'émulateur suffit à opencode, vibe, claude et bash :
 - modes DEC usuels : retour à la ligne automatique, touches de curseur
   applicatives, modes de suivi de souris (1000/1002/1003/1006), collage
   entre crochets (2004) ;
-- réponses attendues par les applications : DSR, DA1/DA2, OSC 10/11,
-  taille de fenêtre (CSI 18 t), protocole clavier kitty ( CSI ? u).
+- réponses attendues par les applications : DSR (dont DECXCPR), DA1/DA2,
+  XTVERSION, DECRQM (état des modes), OSC 10/11, taille de fenêtre
+  (CSI 18 t). Le protocole clavier kitty n'est pas pris en charge : la
+  requête CSI ? u reste sans réponse, ce qui le déclare absent ;
+- sortie synchronisée (mode 2026) : l'écran affiché reste celui du début
+  du bloc jusqu'à sa fin (ou SYNC_TIMEOUT), sans images à moitié
+  dessinées ; suivi du focus (mode 1004, voir `focus_events`) ; REP.
 
 Une cellule est un tuple immuable :
     (caractère, fg, bg, attributs, suite)
@@ -28,6 +33,7 @@ caractère large (cellule vide à dessiner comme la première).
 """
 
 import codecs
+import time
 import unicodedata
 
 # Attributs de rendu, combinables par OU binaire.
@@ -45,6 +51,13 @@ STRIKE = 128
 # `Emulator.links` associe identifiant -> adresse.
 LINK_SHIFT = 16
 LINK_MAX = 1 << 15
+
+# Durée maximale d'un bloc synchronisé (mode 2026) : au-delà, l'écran
+# courant est affiché même si l'application n'a pas fermé le bloc.
+SYNC_TIMEOUT = 1.0
+
+# État des modes interrogeables par DECRQM qui ne sont pas des
+# bascules simples : les autres modes reconnus sont lus dans l'objet.
 
 # Cellule vide standard.
 BLANK_CELL = (" ", None, None, 0, False)
@@ -124,6 +137,9 @@ class Terminal:
         self.app_cursor = False          # touches de curseur applicatives
         self.bracketed_paste = False
         self.mouse_modes = set()         # 1000, 1002, 1003, 1005, 1006, 1015
+        self.focus_events = False        # mode 1004 : CSI I / CSI O
+        self._sync = None                # (instant, instantané) en mode 2026
+        self._last_char = ""             # dernier caractère affiché (REP)
 
         self.saved = (0, 0, None, None, 0)
         self.tabstops = set(range(8, cols, 8))
@@ -250,6 +266,7 @@ class Terminal:
                 self.x = self.cols - 1
 
         ch = self._translate(ch)
+        self._last_char = ch
         wide = unicodedata.east_asian_width(ch) in ("W", "F")
         cell = (ch, self.fg, self.bg, self.attrs | self._link_bits,
                 False)
@@ -579,10 +596,21 @@ class Terminal:
             self._sgr(self._sgr_groups())
         elif ch == "n":                              # DSR
             mode = self._params(0)[0]
-            if mode == 5:
+            private = self._csi_private == "?"
+            if mode == 5 and not private:
                 self.reply(b"\x1b[0n")
             elif mode == 6:
-                self.reply(("\x1b[%d;%dR" % (self.y + 1, self.x + 1)).encode())
+                # DSR 6 : CSI l;c R ; DECXCPR (CSI ? 6 n) : CSI ? l;c R.
+                # Avec DECOM, la ligne est relative à la région.
+                row = self.y - (self.top if self.origin_mode else 0) + 1
+                self.reply(("\x1b[%s%d;%dR" % ("?" if private else "", row,
+                                                self.x + 1)).encode())
+            elif private and mode == 15:
+                self.reply(b"\x1b[?13n")            # pas d'imprimante
+            elif private and mode == 25:
+                self.reply(b"\x1b[?20n")            # touches non définies
+            elif private and mode == 26:
+                self.reply(b"\x1b[?27;1;0;0n")      # clavier nord-américain
         elif ch == "r":                              # DECSTBM
             top = params[0] if params and params[0] else 1
             bottom = params[1] if len(params) > 1 and params[1] else self.rows
@@ -605,8 +633,20 @@ class Terminal:
                 self.reply(
                     ("\x1b[8;%d;%dt" % (self.rows, self.cols)).encode()
                 )
-        elif ch == "q":                              # style de curseur : ignoré
-            pass
+        elif ch == "q":
+            if self._csi_private == ">" and self._params(0)[0] == 0:
+                self.reply(b"\x1bP>|pdterm\x1b\\")    # XTVERSION
+            # DECSCUSR (style de curseur) : ignoré
+        elif ch == "p" and self._csi_inter == "$":   # DECRQM
+            ps = self._params(0)[0]
+            self.reply(("\x1b[%s%d;%d$y" % (
+                "?" if self._csi_private == "?" else "", ps,
+                self._mode_state(ps, self._csi_private == "?"))).encode())
+        elif ch == "b" and not self._csi_private:    # REP
+            if self._last_char:
+                n = min(params[0], self.cols * self.rows)
+                for _ in range(n):
+                    self._print(self._last_char)
 
     def _move_to(self, row, col):
         if self.origin_mode:
@@ -686,12 +726,55 @@ class Terminal:
                 self._restore_cursor()
         elif p == 2004:            # collage entre crochets
             self.bracketed_paste = on
+        elif p == 1004:            # suivi du focus : CSI I / CSI O
+            self.focus_events = on
+        elif p == 2026:            # sortie synchronisée
+            if on:
+                if self._sync is None:
+                    buf = self._buffer()
+                    self._sync = (time.monotonic(),
+                                  [list(r) for r in buf],
+                                  self.alt is not None,
+                                  len(self.scrollback))
+                else:
+                    self._sync = (time.monotonic(),) + self._sync[1:]
+            else:
+                self._sync = None
         elif p in (1000, 1002, 1003, 1005, 1006, 1015):
             if on:
                 self.mouse_modes.add(p)
             else:
                 self.mouse_modes.discard(p)
-        # 2026 (sortie synchronisée) et autres : ignorés.
+        # Autres modes : ignorés.
+
+    def _mode_state(self, p, dec):
+        """Réponse DECRQM : 1 actif, 2 inactif, 0 mode inconnu.
+
+        Seuls les modes réellement pris en charge sont déclarés : un
+        mode ignoré (par exemple 2027, regroupement des graphèmes, ou
+        1016, souris en pixels) répond 0, pour que l'application s'en
+        passe plutôt que de supposer un comportement absent.
+        """
+        if not dec:
+            return 0
+        states = {
+            1: self.app_cursor, 6: self.origin_mode, 7: self.wraparound,
+            25: self.cursor_visible, 47: self.alt is not None,
+            1047: self.alt is not None, 1049: self.alt is not None,
+            1004: self.focus_events, 2004: self.bracketed_paste,
+            2026: self._sync is not None,
+        }
+        for m in (1000, 1002, 1003, 1005, 1006, 1015):
+            states[m] = m in self.mouse_modes
+        if p not in states:
+            return 0
+        return 1 if states[p] else 2
+
+    @property
+    def syncing(self):
+        """Vrai pendant un bloc synchronisé (mode 2026) non expiré."""
+        return (self._sync is not None
+                and time.monotonic() - self._sync[0] < SYNC_TIMEOUT)
 
     def _alt_screen(self, enter):
         """Bascule entre l'écran principal et l'écran alternatif.
@@ -775,6 +858,12 @@ class Terminal:
                 self.bg, i = self._extended_color(groups, i)
             elif p == 49:
                 self.bg = None
+            elif p == 58:
+                # Couleur de soulignement : lue pour consommer ses
+                # paramètres, mais non rendue.
+                _, i = self._extended_color(groups, i)
+            elif p in (53, 55, 59):
+                pass                 # surlignage, couleur de soulignement
             elif 90 <= p <= 97:
                 self.fg = p - 90 + 8
             elif 100 <= p <= 107:
@@ -792,10 +881,10 @@ class Terminal:
         if len(g) >= 2 and g[1] == 5 and len(g) >= 3:
             return min(255, max(0, g[2])), i
         if len(g) >= 2 and g[1] == 2:
-            if len(g) >= 5:
-                return (min(255, g[2]), min(255, g[3]), min(255, g[4])), i
             if len(g) >= 6:      # 38:2:cs:r:g:b — espace ignoré
                 return (min(255, g[3]), min(255, g[4]), min(255, g[5])), i
+            if len(g) >= 5:
+                return (min(255, g[2]), min(255, g[3]), min(255, g[4])), i
             return None, i
         # Écriture à points-virgules : les paramètres suivants sont des
         # groupes indépendants qu'il faut consommer ici.
@@ -907,6 +996,13 @@ class Terminal:
         offset vaut 0 pour l'écran vivant, n pour remonter de n lignes
         dans l'historique. En écran alternatif, il n'y a pas d'historique.
         """
+        if self.syncing:
+            # Bloc synchronisé : l'écran tel qu'il était à son début.
+            _, grid, alt, n_scroll = self._sync
+            if alt:
+                return list(grid)
+            lines = list(self.scrollback[:n_scroll]) + list(grid)
+            return lines[:-offset] if offset > 0 else lines
         if self.alt is not None:
             return list(self.alt)
         lines = list(self.scrollback) + list(self.grid)

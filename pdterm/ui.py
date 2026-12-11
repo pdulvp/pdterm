@@ -528,6 +528,7 @@ class App:
             self._follow_finished_sessions()
             self._run_queues()
             self._watch_activity()
+            self._send_focus_events()
             self._autoscroll()
             self._draw()
             ch = self._next_key(s)
@@ -2070,6 +2071,29 @@ class App:
                 self._say("agent « %s » relancé depuis la file d'attente"
                           % agent["name"])
 
+    def _send_focus_events(self):
+        """Mode 1004 : prévient les agents qui le demandent quand leur
+        terminal gagne ou perd le focus (CSI I / CSI O). Il l'a quand il
+        est affiché avec le focus clavier ; l'état est envoyé au premier
+        passage si l'agent ne l'a pas, puis à chaque changement."""
+        shown = None if self._journal_view_visible() \
+            else self._current_session()
+        for sess in list(self.sessions.values()):
+            if not sess.is_running():
+                continue
+            with sess.view() as emu:
+                wanted = emu.focus_events
+            if not wanted:
+                sess.focus_sent = None      # à renvoyer s'il le réactive
+                continue
+            has = sess is shown and self.focus == "terminal"
+            last = getattr(sess, "focus_sent", None)
+            if last == has or (last is None and has):
+                sess.focus_sent = has
+                continue
+            sess.focus_sent = has
+            sess.write(b"\x1b[I" if has else b"\x1b[O")
+
     def _watch_activity(self):
         """Suit l'activité des agents en cours : occupé, au repos, ou en
         attente d'une réponse (question à l'écran).
@@ -3022,7 +3046,8 @@ class App:
             sel = self._norm_selection()
             total = self._view_total
             cursor_on = (self.focus == "terminal" and emu.cursor_visible
-                         and self.scroll_offset == 0 and sess.is_running())
+                         and self.scroll_offset == 0 and sess.is_running()
+                         and not emu.syncing)
             cx, cy = emu.x, emu.y
             cursor_idx = len(emu.scrollback) + cy
             for py in range(th - 1):
