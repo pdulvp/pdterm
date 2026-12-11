@@ -220,6 +220,15 @@ def _open_command(path, line, column, editor=None):
     return ["xdg-open", path]
 
 
+def _clean_title(title, name=""):
+    """Titre de fenêtre d'un agent (OSC 0/2) prêt à l'affichage : sans
+    caractères de contrôle, espaces réduites ; vide s'il n'apporte rien
+    (absent ou identique au nom de l'agent)."""
+    text = "".join(c if c.isprintable() else " " for c in title or "")
+    text = " ".join(text.split())
+    return "" if text == name else text
+
+
 def _separator_char(above, below):
     """Caractère de l'intercalaire entre deux éléments d'une liste.
 
@@ -2809,7 +2818,7 @@ class App:
                          self._agent_badge, plus_action="add_agent",
                          bottom_buttons=[("Démarrer", "start"),
                                          ("Arrêter", "stop")],
-                         view=self.ag_view)
+                         view=self.ag_view, suffix=self._agent_title)
         if lay.get("sched"):
             self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
@@ -2831,6 +2840,14 @@ class App:
                "\u2826\u2827\u2807\u280f")
     SPINNER_FPS = 5
 
+    def _agent_title(self, name):
+        """Titre de fenêtre envoyé par l'agent en cours (OSC 0/2), à
+        afficher à côté de son nom ; vide sinon."""
+        sess = self.sessions.get((self.selected_ws, name))
+        if sess is None or not sess.is_running():
+            return ""
+        return _clean_title(getattr(sess, "title", ""), name)
+
     def _agent_badge(self, name):
         sess = self.sessions.get((self.selected_ws, name))
         if sess is None:
@@ -2847,7 +2864,7 @@ class App:
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,
                     badge=None, plus_action=None, bottom_buttons=None,
-                    view=0):
+                    view=0, suffix=None):
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
@@ -2882,6 +2899,12 @@ class App:
             line = " %s %s " % (mark, name)
             if badge:
                 line = " %s%s %s" % (mark, badge(name), name)
+            extra = suffix(name) if suffix else ""
+            head = len(line)
+            if extra:
+                line += " " + extra
+                if len(line) > w:
+                    line = line[:w - 1] + "\u2026"
             line = line[:w].ljust(w)
             row = y + 2 + 2 * i
             if idx == cursor and focused:
@@ -2889,7 +2912,10 @@ class App:
             elif name == selected:
                 self._safe_addstr(s, row, x, line, self._ui_attr())
             else:
-                self._safe_addstr(s, row, x, line)
+                self._safe_addstr(s, row, x, line[:head])
+                # Titre de fenêtre de l'agent : estompé.
+                self._safe_addstr(s, row, x + head, line[head:],
+                                  curses.A_DIM)
         for k in range(len(shown) + 1):
             if 2 * k >= rows_avail:
                 break
@@ -2975,6 +3001,13 @@ class App:
         if waiting:
             title = " TERMINAL · %d EN ATTENTE " % waiting
         orange = self._ui_orange_attr()
+        # Titre de fenêtre de l'agent, dans la place laissée au bouton.
+        wtitle = self._agent_title(self.selected_agent) \
+            if self.selected_agent else ""
+        room = bx - tx - len(title) - 4
+        if wtitle and room >= 4:
+            title += "· %s " % (wtitle if len(wtitle) <= room
+                                else wtitle[:room - 1] + "…")
         self._safe_addstr(s, ty, tx, title, orange)
         self._safe_addstr(s, ty, tx + len(title),
                           "─" * max(0, bx - tx - len(title)), orange)
