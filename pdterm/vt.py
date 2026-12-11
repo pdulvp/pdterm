@@ -40,6 +40,12 @@ REVERSE = 32
 INVISIBLE = 64
 STRIKE = 128
 
+# Lien hypertexte (OSC 8) : l'identifiant du lien occupe les bits
+# au-dessus de LINK_SHIFT dans les attributs de la cellule ; 0 = aucun.
+# `Emulator.links` associe identifiant -> adresse.
+LINK_SHIFT = 16
+LINK_MAX = 1 << 15
+
 # Cellule vide standard.
 BLANK_CELL = (" ", None, None, 0, False)
 
@@ -105,6 +111,10 @@ class Terminal:
         self.fg = None
         self.bg = None
         self.attrs = 0
+        self.links = {}             # identifiant -> adresse (OSC 8)
+        self._link_ids = {}         # adresse -> identifiant
+        self._link_next = 1
+        self._link_bits = 0         # identifiant courant décalé
         self.wrap_pending = False
         self.cursor_visible = True
         self.top = 0                     # région de défilement
@@ -241,7 +251,8 @@ class Terminal:
 
         ch = self._translate(ch)
         wide = unicodedata.east_asian_width(ch) in ("W", "F")
-        cell = (ch, self.fg, self.bg, self.attrs, False)
+        cell = (ch, self.fg, self.bg, self.attrs | self._link_bits,
+                False)
         row = self._buffer()[self.y]
         row[self.x] = cell
         if wide:
@@ -255,7 +266,8 @@ class Terminal:
                     row[self.x] = cell
                 else:
                     return
-            row[self.x + 1] = ("", self.fg, self.bg, self.attrs, True)
+            row[self.x + 1] = ("", self.fg, self.bg,
+                               self.attrs | self._link_bits, True)
             self.x += 2
         else:
             self.x += 1
@@ -387,6 +399,7 @@ class Terminal:
         self.fg = None
         self.bg = None
         self.attrs = 0
+        self._link_bits = 0
         self.wrap_pending = False
         self.cursor_visible = True
         self.top = 0
@@ -824,7 +837,37 @@ class Terminal:
                 self.reply(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\")
             else:
                 self.reply(b"\x1b]11;rgb:0000/0000/0000\x1b\\")
+        elif num == 8:
+            # OSC 8 ; params ; adresse — adresse vide : fin du lien.
+            self._set_link(arg.partition(";")[2])
         # OSC 52 (presse-papiers) et autres : ignorés.
+
+    def _set_link(self, uri):
+        """Lien courant des caractères suivants (vide : aucun).
+
+        Les adresses sont numérotées ; au-delà de LINK_MAX liens
+        distincts la numérotation reprend au début (un vieux lien perd
+        alors son adresse, il n'est simplement plus cliquable).
+        """
+        uri = uri.strip()
+        if not uri or len(uri) > 2048:
+            self._link_bits = 0
+            return
+        ident = self._link_ids.get(uri)
+        if ident is None:
+            ident = self._link_next
+            self._link_next = ident % (LINK_MAX - 1) + 1
+            old = self.links.get(ident)
+            if old is not None:
+                self._link_ids.pop(old, None)
+            self.links[ident] = uri
+            self._link_ids[uri] = ident
+        self._link_bits = ident << LINK_SHIFT
+
+    def link_of(self, cell):
+        """Adresse OSC 8 de la cellule, ou None."""
+        ident = cell[3] >> LINK_SHIFT
+        return self.links.get(ident) if ident else None
 
     # -- redimensionnement ------------------------------------------------------------
 

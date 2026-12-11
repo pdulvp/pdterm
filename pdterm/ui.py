@@ -161,6 +161,65 @@ def _screen_waiting(lines):
     return any(WAITING_PATTERNS.search(t) for t in texts)
 
 
+# Liens du terminal : adresses reconnues dans le texte affiché, et
+# chemins « fichier:ligne[:colonne] » (compilateurs, traces, grep…).
+URL_RE = re.compile(r"(?:https?://|mailto:)[^\s<>\"'`]+")
+URL_TRAIL = ".,;:!?)]}>'\""
+PATH_RE = re.compile(
+    r"(?<![\w/.~-])((?:~|\.{1,2})?/?(?:[\w.@+-]+/)*[\w.@+-]*[\w@+-]"
+    r"(?:\.\w+)?)(?::(\d+))?(?::(\d+))?")
+OPEN_SCHEMES = ("http://", "https://", "mailto:")
+
+
+def _row_text(row, width):
+    """Texte d'une ligne de cellules, une colonne par caractère (la
+    seconde colonne d'un caractère large devient une espace)."""
+    return "".join((c[0] or " ") if i < len(row) else " "
+                   for i, c in enumerate(row[:width]))
+
+
+def _link_in_text(text, col, resolve):
+    """Lien sous la colonne `col` d'une ligne de texte.
+
+    Renvoie ("url", adresse), ("file", chemin, ligne, colonne) ou None.
+    `resolve(chemin)` donne le chemin absolu d'un fichier existant ou
+    None : un mot n'est un chemin que s'il désigne un fichier.
+    """
+    for m in URL_RE.finditer(text):
+        url = m.group(0).rstrip(URL_TRAIL)
+        if m.start() <= col < m.start() + len(url):
+            return ("url", url)
+    for m in PATH_RE.finditer(text):
+        if not m.start() <= col < m.end():
+            continue
+        path = resolve(m.group(1))
+        if path is None:
+            continue
+        line = int(m.group(2)) if m.group(2) else None
+        column = int(m.group(3)) if m.group(3) else None
+        return ("file", path, line, column)
+    return None
+
+
+def _open_command(path, line, column, editor=None):
+    """Commande qui ouvre `path` : le modèle de PDTERM_EDITOR
+    ({file}, {line}, {column}) s'il est défini, sinon l'ouvreur du
+    système (sans numéro de ligne)."""
+    editor = os.environ.get("PDTERM_EDITOR") if editor is None else editor
+    if editor:
+        args = [a.replace("{file}", path).replace("{line}", str(line or 1))
+                .replace("{column}", str(column or 1))
+                for a in shlex.split(editor)]
+        if not any("{file}" in a for a in shlex.split(editor)):
+            args.append(path)
+        return args
+    if sys.platform == "darwin":
+        return ["open", path]
+    if sys.platform.startswith("win"):
+        return None                 # os.startfile, voir _open_target
+    return ["xdg-open", path]
+
+
 def _separator_char(above, below):
     """Caractère de l'intercalaire entre deux éléments d'une liste.
 
@@ -1266,6 +1325,13 @@ class App:
         col = mx - tx
         row = my - ty - 1
         self.focus = "terminal"
+        if bstate & getattr(curses, "BUTTON_CTRL", 0):
+            # Ctrl+clic : ouvre le lien ou le fichier sous le pointeur.
+            # Une pression seule ne fait rien (l'ouverture se fait au
+            # clic ou au relâchement), et rien ne part au PTY.
+            if bstate & (curses.BUTTON1_CLICKED | curses.BUTTON1_RELEASED):
+                self._open_link_at(s, col, row)
+            return
         with s.view() as emu:
             mouse_on = emu.mouse_enabled()
             in_alt = emu.alt is not None
@@ -1308,6 +1374,82 @@ class App:
             if self.clipboard and s.is_running():
                 with s.view() as emu:
                     s.write(emu.paste(self.clipboard))
+
+    def _link_at(self, sess, col, row):
+        """Lien sous la cellule (col, row) du terminal affiché : adresse
+        OSC 8 d'abord, sinon adresse ou chemin repéré dans le texte."""
+        agent = self._scheduled_agent()
+        ws = self._ws()
+        # Dossier de travail de l'agent : son cwd, sinon l'espace.
+        ws_path = (ws or {}).get("path") or os.getcwd()
+        base = os.path.join(ws_path, os.path.expanduser(
+            (agent or {}).get("cwd") or ""))
+
+        def resolve(name):
+            path = os.path.expanduser(name)
+            if not os.path.isabs(path):
+                path = os.path.join(base, path)
+            return os.path.abspath(path) if os.path.isfile(path) else None
+
+        with sess.view() as emu:
+            lines = emu.visible_lines(self.scroll_offset)
+            idx = self._view_start + row
+            if not 0 <= idx < len(lines) or col < 0:
+                return None
+            line = lines[idx]
+            if col < len(line):
+                uri = emu.link_of(line[col])
+                if uri:
+                    return ("url", uri)
+            text = _row_text(line, emu.cols)
+        return _link_in_text(text, col, resolve)
+
+    def _open_link_at(self, sess, col, row):
+        """Ouvre le lien sous le pointeur ; sans lien, ne fait rien."""
+        link = self._link_at(sess, col, row)
+        if link is None:
+            return
+        if link[0] == "url":
+            url = link[1]
+            if url.startswith("file://"):
+                path = os.path.abspath(url[len("file://"):].split("#")[0])
+                link = ("file", path, None, None) if os.path.isfile(path) \
+                    else None
+            elif not url.lower().startswith(OPEN_SCHEMES):
+                self._say("lien non ouvert (adresse non prise en charge)")
+                return
+        if link is None:
+            return
+        if link[0] == "url":
+            ok = self._open_target(("url", link[1]))
+            shown = link[1]
+        else:
+            ok = self._open_target(link)
+            shown = link[1] + (":%d" % link[2] if link[2] else "")
+        message = ("ouverture de %s" if ok else "ouverture impossible : %s"
+                   ) % shown
+        self._say(message)
+        self.info_popup = (time.monotonic() + self.POPUP_DELAY, message)
+
+    def _open_target(self, target):
+        """Lance l'ouverture (navigateur ou éditeur) sans bloquer.
+        Renvoie False si rien n'a pu être lancé."""
+        try:
+            if target[0] == "url":
+                import webbrowser
+                return bool(webbrowser.open(target[1]))
+            _, path, line, column = target
+            cmd = _open_command(path, line, column)
+            if cmd is None:
+                os.startfile(path)      # Windows
+                return True
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            return True
+        except (OSError, AttributeError, ValueError):
+            return False
 
     @staticmethod
     def _motion_seule(bstate):
@@ -2864,6 +3006,8 @@ class App:
                         continue
                     ch, fg, bg, attrs, _ = cell
                     a = self._attr(fg, bg, attrs)
+                    if attrs >> vt.LINK_SHIFT:
+                        a |= curses.A_UNDERLINE
                     if sel and self._in_selection(sel, px, yfb):
                         a ^= curses.A_REVERSE
                     if cursor_on and idx == cursor_idx and px == cx:
