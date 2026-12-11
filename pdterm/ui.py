@@ -64,6 +64,29 @@ PASTE_START = "\x1b[200~"
 PASTE_END = "\x1b[201~"
 
 
+# Touches modifiées (Ctrl, Alt…) que ncurses reconnaît grâce à terminfo
+# (kLFT5 = Ctrl+Gauche…) et rend sous forme de codes sans nom fixe : on
+# les retraduit en séquences xterm pour le PTY.
+_MODIFIED_LETTERS = {"LFT": "D", "RIT": "C", "UP": "A", "DN": "B",
+                     "HOM": "H", "END": "F"}
+_MODIFIED_TILDE = {"IC": 2, "DC": 3, "PRV": 5, "NXT": 6}
+
+
+def _modified_key_sequence(name):
+    """Séquence xterm d'une touche terminfo modifiée (« kLFT5 »), ou
+    None : \x1b[1;5D pour Ctrl+Gauche, \x1b[3;5~ pour Ctrl+Suppr…"""
+    if isinstance(name, bytes):
+        name = name.decode("ascii", "replace")
+    m = re.fullmatch(r"k(LFT|RIT|UP|DN|HOM|END|IC|DC|PRV|NXT)([2-8])",
+                     name or "")
+    if not m:
+        return None
+    key, mod = m.groups()
+    if key in _MODIFIED_LETTERS:
+        return ("\x1b[1;%s%s" % (mod, _MODIFIED_LETTERS[key])).encode()
+    return ("\x1b[%d;%s~" % (_MODIFIED_TILDE[key], mod)).encode()
+
+
 def _paste_text(text):
     """Texte collé adapté à un champ de formulaire.
 
@@ -1056,6 +1079,13 @@ class App:
             s.write(b"\x7f")
         elif ch in table:
             s.write(table[ch])
+        elif isinstance(ch, int):
+            try:
+                seq = _modified_key_sequence(curses.keyname(ch))
+            except (curses.error, ValueError, OverflowError):
+                seq = None
+            if seq:
+                s.write(seq)
 
     # -- souris -----------------------------------------------------------------------
 

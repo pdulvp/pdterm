@@ -21,6 +21,13 @@ récente ou consomme du CPU (détection par `/proc`, sans dépendance), et
 revient à « ● » au repos. Une commande silencieuse et sans calcul (un
 `sleep`, une attente réseau) reste au repos.
 
+Un agent au repos dont l'écran pose une question (« (y/n) », « Do you
+want to proceed? », menu « ❯ 1. Yes »…) affiche « ? » : il attend une
+réponse. Quand un agent passe en attente, ou se met au repos après au
+moins cinq secondes de travail, une notification **ATTENTE** ou
+**REPOS** apparaît en popup et dans le panneau des notifications — sauf
+pour l'agent dont le terminal est affiché.
+
 Si la commande d'un agent n'existe pas dans le PATH hérité par pdterm
 (lancement depuis un IDE, par exemple), son PATH de login est récupéré
 auprès du shell de connexion et placé devant — les outils installés
@@ -60,7 +67,7 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
 │ Agents       │                                        │
 │ (bas)        │                                        │
 ├──────────────┴────────────────────────────────────────┤
-│ [A]espace [R]églages [D]supprimer [N]agent [S]tart [Q] │
+│ [N]ouveau [R]églages [D]upliquer [Suppr] [S]tart [F]… │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -75,14 +82,28 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
   **Entrée** ou `s` le démarre, et la saisie reprend. Les flèches sont
   reconnues quel que soit le mode du terminal (normal `\E[A` ou
   application `\EOA`).
+- **Clic droit sur un agent** affiche ses derniers lancements et son
+  journal même s'il tourne. La saisie ne part pas à l'agent dans cette
+  vue ; **Entrée**, **Échap** ou un clic gauche sur l'agent ramènent à
+  son terminal.
+- **File d'attente** : démarrer un agent qui tourne déjà (bouton
+  `[Démarrer]`, double clic, ou `f` dans la liste des agents) demande
+  ses arguments et range ce lancement dans sa file ; il part dès que le
+  lancement en cours se termine, les suivants l'un après l'autre. Le
+  panneau **FILE D'ATTENTE**, à droite des notifications dans la vue
+  historique (clic droit sur l'agent), liste les lancements prévus ; un
+  clic sur une ligne la sélectionne ;
+  **PgUp**/**PgDown** la déplacent dans la file, **Suppr** la retire. Le titre du terminal indique le nombre
+  de lancements en attente. La file vit en mémoire, comme les sessions.
 - Les titres des sections et les lignes sélectionnées des panneaux
   Espaces et Agents sont en orange sur noir (réduit à la palette du
   terminal hôte s'il n'a pas 256 couleurs). Sélectionner un agent
   conserve son workspace sélectionné ; naviguer dans les Espaces
   sélectionne immédiatement le workspace pointé.
 - Dans les listes : flèches pour naviguer, **Entrée** pour afficher,
-  `a` ajouter, `r` renommer, `d` supprimer ; dans les agents, `n`
-  nouvel agent, `r` réglages, `s` démarrer/arrêter.
+  `a` ajouter, `r` renommer, **Suppr** supprimer ; dans les agents, `n`
+  nouvel agent, `r` réglages, `d` dupliquer (copie arrêtée et sans
+  planification, placée sous l'original), `s` démarrer/arrêter.
 - **Formulaire d'agent** : la création (`n`, bouton `+New`) et l'édition
   (`r`, bouton `[R]églages`) ouvrent le même dialogue présentant tous
   les réglages d'un coup : **Nom** (vide = dérivé de la commande),
@@ -99,6 +120,25 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
   transmis au PTY uniquement quand le terminal a le focus — sinon ils
   sont ignorés. Pour quitter : `q`, ou le bouton `[Q]uitter` de la
   barre d'état, cliquable.
+- **Touches modifiées** : Ctrl, Alt et Maj avec les flèches, Début, Fin,
+  Suppr, Inser, Page préc./suiv. sont transmises à l'agent en séquences
+  xterm (`Ctrl+Gauche` = `\e[1;5D`…), donc le déplacement par mot de
+  bash, vim ou claude fonctionne comme dans un terminal ordinaire.
+- **Titre de fenêtre** : le titre que l'agent définit (OSC 0/2, par
+  exemple la tâche en cours de claude) s'affiche, estompé, à côté de son
+  nom dans la liste et dans la ligne de titre du terminal. Il disparaît
+  quand l'agent s'arrête ; un titre identique au nom n'est pas répété.
+- **Liens** : **Ctrl+clic** ouvre ce qui est sous le pointeur. Les
+  liens OSC 8 (soulignés) émis par l'agent, les adresses `http(s)://`
+  et `mailto:` du texte s'ouvrent dans le navigateur ; un chemin de
+  fichier existant, avec ou sans `:ligne[:colonne]` (traces, compilateur,
+  grep…), s'ouvre avec l'ouvreur du système, ou avec la commande de la
+  variable d'environnement `PDTERM_EDITOR` : `{file}`, `{line}` et
+  `{column}` y sont remplacés, par exemple
+  `PDTERM_EDITOR='code -g {file}:{line}:{column}'`. Les chemins relatifs
+  se résolvent depuis le dossier de l'agent. Seuls `http`, `https`,
+  `mailto` et `file:` sont ouverts. Il faut que le terminal transmette
+  les clics avec Ctrl (la plupart le font).
 - **Souris** : molette pour l'historique (flèches envoyées à
   l'application en écran alternatif), glisser pour sélectionner (copie
   à la fin du glisser), clic milieu pour coller. Quand l'application
@@ -122,6 +162,19 @@ Chaque agent est lancé avec :
   renommages, contrairement aux noms ;
 - `TERM=xterm-256color`, `COLORTERM=truecolor` ;
 - les affectations saisies dans le champ **Env** du formulaire d'agent.
+
+## Compatibilité de l'émulateur
+
+L'émulateur répond aux requêtes de capacités des TUI modernes : DA1 et
+DA2, XTVERSION, DSR et DECXCPR, DECRQM (état des modes), couleurs par
+défaut OSC 10/11, taille en cellules (`CSI 18 t`). Il gère la sortie
+synchronisée (mode 2026 : pas d'image à moitié dessinée), le suivi du
+focus (mode 1004, selon le focus de pdterm), le collage entre crochets,
+la souris SGR, REP, les styles et couleurs de soulignement (reconnus,
+dessinés en simple soulignement) et les liens OSC 8. Non pris en charge
+et déclarés comme tels (réponse « inconnu » ou aucune réponse) : le
+protocole clavier kitty, les graphèmes groupés (mode 2027), la souris en
+pixels (1016), les images (kitty, sixel) et la taille en pixels.
 
 ## Organisation du code
 
