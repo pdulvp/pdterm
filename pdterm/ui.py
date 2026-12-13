@@ -15,6 +15,7 @@ import curses
 import os
 import re
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -761,6 +762,59 @@ class App:
         self._say("chemin du journal copié")
         self.info_popup = (time.monotonic() + self.POPUP_DELAY, path)
 
+    def _edit_launch_log(self):
+        """Ouvre le journal sélectionné dans $EDITOR ([o]).
+
+        L'éditeur prend le terminal ; pdterm reprend la main quand il
+        se ferme. Les agents continuent de tourner pendant ce temps.
+        """
+        if not self.launch_sel:
+            return
+        ws = self._ws()
+        if ws is None:
+            return
+        agent_id, filename = self.launch_sel
+        path = os.path.join(launch_log_dir(ws["id"], agent_id), filename)
+        editor = shlex.split(os.environ.get("EDITOR", ""))
+        if not editor:
+            self._say("la variable EDITOR n'est pas définie")
+            return
+        if not os.path.exists(path):
+            self._say("journal introuvable")
+            return
+        try:
+            self._run_outside_curses(editor + [path])
+        except OSError as e:
+            self._say("impossible de lancer l'éditeur : %s" % e)
+
+    def _run_outside_curses(self, cmd):
+        """Lance une commande en avant-plan sur le terminal hôte, puis
+        restaure l'interface."""
+        def modes(state):
+            # Posés à la main au démarrage (voir run) : curses ne les
+            # connaît pas.
+            suivi = b"" if sys.platform == "win32" else b"\x1b[?1002"
+            seq = b"\x1b[?2004" + state + (suivi and suivi + state)
+            try:
+                os.write(sys.stdout.fileno(), seq)
+            except OSError:
+                pass
+
+        curses.def_prog_mode()
+        modes(b"l")
+        curses.endwin()
+        # Ctrl+C destiné à la commande ne doit pas arrêter pdterm. Un
+        # gestionnaire vide, et non SIG_IGN qu'elle hériterait.
+        previous = signal.signal(signal.SIGINT, lambda *args: None)
+        try:
+            subprocess.call(cmd)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+            curses.reset_prog_mode()
+            modes(b"h")
+            self._mouse_passthrough(True)
+            self.stdscr.clear()
+
     def _term_size(self):
         lay = self._layout()
         _, _, w, h = lay["term"]
@@ -895,6 +949,10 @@ class App:
             if ch == "c" and self._journal_view_visible() and self.launch_sel:
                 self._copy_launch_path()
                 return
+            # [o] ouvre ce journal dans $EDITOR.
+            if ch == "o" and self._journal_view_visible() and self.launch_sel:
+                self._edit_launch_log()
+                return
             self._terminal_key(ch)
             return
         # Séquence d'échappement non traduite hors terminal : ignorée.
@@ -915,6 +973,9 @@ class App:
         # Copie du chemin du journal sélectionné ([c]), même condition.
         if ch == "c" and self._journal_view_visible() and self.launch_sel:
             self._copy_launch_path()
+            return
+        if ch == "o" and self._journal_view_visible() and self.launch_sel:
+            self._edit_launch_log()
             return
         if ch == "\t":
             self.focus = {"workspaces": "agents", "agents": "terminal",
@@ -1065,7 +1126,7 @@ class App:
                 self._start_agent()
             else:
                 self._say("agent arrêté — [s] ou Entrée démarre, "
-                          "[w] repli, [c] chemin du journal")
+                          "[w] repli, [c] chemin, [o] éditer le journal")
             return
         self.scroll_offset = 0
         self.selection = None

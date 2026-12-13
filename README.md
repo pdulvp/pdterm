@@ -86,7 +86,8 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
 - **Clic droit sur un agent** affiche ses derniers lancements et son
   journal même s'il tourne. La saisie ne part pas à l'agent dans cette
   vue ; **Entrée**, **Échap** ou un clic gauche sur l'agent ramènent à
-  son terminal.
+  son terminal. Dans cette vue, `c` copie le chemin du journal
+  sélectionné et `o` l'ouvre dans `$EDITOR`.
 - **File d'attente** : démarrer un agent qui tourne déjà (bouton
   `[Démarrer]`, double clic, ou `f` dans la liste des agents) demande
   ses arguments et range ce lancement dans sa file ; il part dès que le
