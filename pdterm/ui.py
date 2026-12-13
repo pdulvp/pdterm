@@ -2872,7 +2872,8 @@ class App:
                          self._agent_badge, plus_action="add_agent",
                          bottom_buttons=[("Démarrer", "start"),
                                          ("Arrêter", "stop")],
-                         view=self.ag_view, suffix=self._agent_title)
+                         view=self.ag_view, suffix=self._agent_title,
+                         marker=self._agent_marker)
         if lay.get("sched"):
             self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
@@ -2906,6 +2907,13 @@ class App:
             return ""
         return _clean_title(getattr(sess, "title", ""), name)
 
+    def _agent_marker(self, name):
+        """◷ à droite du nom d'un agent planifié."""
+        for a in self._agents():
+            if a["name"] == name and a.get("schedule"):
+                return "\u25f7"
+        return ""
+
     def _agent_badge(self, name):
         sess = self.sessions.get((self.selected_ws, name))
         if sess is None:
@@ -2922,7 +2930,7 @@ class App:
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,
                     badge=None, plus_action=None, bottom_buttons=None,
-                    view=0, suffix=None):
+                    view=0, suffix=None, marker=None):
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
@@ -2957,6 +2965,13 @@ class App:
             line = " %s %s " % (mark, name)
             if badge:
                 line = " %s%s %s" % (mark, badge(name), name)
+            sign = marker(name) if marker else ""
+            if sign:
+                # Le nom est tronqué au besoin : le signe reste visible.
+                room = w - len(sign) - 1
+                if len(line) > room:
+                    line = line[:room - 1] + "\u2026"
+                line += " " + sign
             extra = suffix(name) if suffix else ""
             head = len(line)
             if extra:

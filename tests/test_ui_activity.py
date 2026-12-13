@@ -142,6 +142,12 @@ class TestSuiviActivite(unittest.TestCase):
         self.sess.is_running = lambda: False
         self.assertEqual(self.app._ws_badge("ws1"), " ")
 
+    def test_signe_de_planification(self):
+        self.assertEqual(self.app._agent_marker("a1"), "")
+        self.a1["schedule"] = {"every": 30}
+        self.assertEqual(self.app._agent_marker("a1"), "◷")
+        self.assertEqual(self.app._agent_marker("a2"), "")
+
     def test_agent_affiche_sans_popup(self):
         self.app.selected_agent = "a1"
         self.app.focus = "terminal"
