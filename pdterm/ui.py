@@ -87,6 +87,36 @@ def _modified_key_sequence(name):
     return ("\x1b[%d;%s~" % (_MODIFIED_TILDE[key], mod)).encode()
 
 
+def _word_move(text, pos, step):
+    """Position du curseur après un saut d'un mot (step : -1 ou 1).
+
+    Comme readline : on passe les séparateurs, puis les lettres et
+    chiffres, jusqu'au début (à gauche) ou à la fin (à droite) du mot.
+    """
+    def alnum_at(p):
+        return text[p if step > 0 else p - 1].isalnum()
+
+    end = len(text) if step > 0 else 0
+    while pos != end and not alnum_at(pos):
+        pos += step
+    while pos != end and alnum_at(pos):
+        pos += step
+    return pos
+
+
+def _word_step(ch):
+    """-1 pour Ctrl+Gauche, 1 pour Ctrl+Droite, 0 sinon. La touche
+    arrive en code curses (kLFT5…) ou en séquence xterm brute."""
+    if isinstance(ch, int):
+        try:
+            ch = _modified_key_sequence(curses.keyname(ch))
+        except (curses.error, ValueError, OverflowError):
+            return 0
+    elif isinstance(ch, str):
+        ch = ch.encode()
+    return {b"\x1b[1;5D": -1, b"\x1b[1;5C": 1}.get(ch, 0)
+
+
 def _paste_text(text):
     """Texte collé adapté à un champ de formulaire.
 
@@ -2721,6 +2751,10 @@ class App:
                     for c in _paste_text(ch[1]):
                         insert(c)
                     error = ""
+                    continue
+                step = _word_step(ch)
+                if step:
+                    pos[cur] = _word_move(vals[cur][0], pos[cur], step)
                     continue
                 if isinstance(ch, int):
                     if ch in (curses.KEY_ENTER, 10, 13):

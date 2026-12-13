@@ -109,7 +109,8 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
   les réglages d'un coup : **Nom** (vide = dérivé de la commande),
   **Commande**, **Dossier** (vide = dossier de l'espace de travail) et
   **Env** (affectations `VAR=valeur` séparées par des espaces). Haut/Bas
-  ou Tab changent de champ, Entrée valide, Échap annule ; une erreur
+  ou Tab changent de champ, `Ctrl+Gauche`/`Ctrl+Droite` sautent d'un
+  mot, Entrée valide, Échap annule ; une erreur
   s'affiche dans le formulaire sans le fermer. Si l'agent tourne, les
   réglages s'appliquent au prochain démarrage.
 - **Boutons cliquables** : `+New` à droite du titre de chaque panneau
