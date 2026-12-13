@@ -232,6 +232,31 @@ def _row_text(row, width):
                    for i, c in enumerate(row[:width]))
 
 
+# Caractères qui bornent un mot au double clic, en plus des blancs.
+# « / . - _ ~ : » n'en sont pas : chemins et adresses restent entiers.
+WORD_DELIMITERS = frozenset("\"'`()[]{}<>|;,=&\u2502")
+
+
+def _word_span(row, col):
+    """Colonnes (début, fin) du mot sous `col` dans une ligne de
+    cellules, ou None sur un blanc ou un séparateur."""
+    def in_word(i):
+        cell = row[i]
+        if cell[4]:                 # seconde colonne d'un caractère large
+            return i > 0 and in_word(i - 1)
+        ch = cell[0]
+        return bool(ch.strip()) and ch not in WORD_DELIMITERS
+
+    if not 0 <= col < len(row) or not in_word(col):
+        return None
+    start = end = col
+    while start > 0 and in_word(start - 1):
+        start -= 1
+    while end + 1 < len(row) and in_word(end + 1):
+        end += 1
+    return start, end
+
+
 def _link_in_text(text, col, resolve):
     """Lien sous la colonne `col` d'une ligne de texte.
 
@@ -501,6 +526,7 @@ class App:
         self.unread_agents = set()          # ids d'agents
         self.unread_ws = set()              # ids d'espaces
         self.notify_server = None
+        self._word_held = False     # bouton tenu après un double clic
         self.notify_port = None
         # Popup affiché, une notification à la fois, cinq secondes :
         # (échéance, id agent, horodatage, statut, message) — l'échéance
@@ -1494,6 +1520,19 @@ class App:
             return
         yfb = self._view_total - 1 - (self._view_start + row)
         if bstate & curses.BUTTON1_PRESSED:
+            self._word_held = False
+        elif self._word_held:
+            # Bouton tenu après un double clic : ni le mouvement ni le
+            # relâchement ne doivent réduire le mot sélectionné.
+            if bstate & curses.BUTTON1_RELEASED:
+                self._word_held = False
+                return
+            if bstate & curses.REPORT_MOUSE_POSITION:
+                return
+        if self._agent_double_click((s, col, yfb), bstate):
+            self._word_held = bool(bstate & curses.BUTTON1_PRESSED)
+            self._select_word(s, col, row, yfb)
+        elif bstate & curses.BUTTON1_PRESSED:
             self.selection = ((col, yfb), (col, yfb))
         elif bstate & curses.REPORT_MOUSE_POSITION:
             # La pression peut être absorbée par ncurses (mouvement
@@ -1515,6 +1554,19 @@ class App:
             if self.clipboard and s.is_running():
                 with s.view() as emu:
                     s.write(emu.paste(self.clipboard))
+
+    def _select_word(self, sess, col, row, yfb):
+        """Double clic dans le terminal : sélectionne et copie le mot."""
+        with sess.view() as emu:
+            lines = emu.visible_lines(self.scroll_offset)
+            idx = self._view_start + row
+            span = (_word_span(lines[idx], col)
+                    if 0 <= idx < len(lines) else None)
+        if span is None:
+            self.selection = None
+            return
+        self.selection = ((span[0], yfb), (span[1], yfb))
+        self._copy_selection()
 
     def _link_at(self, sess, col, row):
         """Lien sous la cellule (col, row) du terminal affiché : adresse

@@ -151,6 +151,20 @@ class TestSelectionSouris(unittest.TestCase):
         self.assertEqual(self.app.clipboard, "ABCDE")
         self.copie_systeme.assert_called_once_with("ABCDE")
 
+    def test_double_clic_selectionne_le_mot(self):
+        emu = self.app.sessions[("ws1", "a1")]._emu
+        emu._lignes[0] = ligne("cd /tmp/a.log;")
+        self.souris(29, 1, curses.BUTTON1_DOUBLE_CLICKED)
+        self.assertEqual(self.app.clipboard, "/tmp/a.log")
+
+    def test_deux_clics_puis_relachement_gardent_le_mot(self):
+        for bstate in (curses.BUTTON1_PRESSED, curses.BUTTON1_RELEASED,
+                       curses.BUTTON1_PRESSED, curses.REPORT_MOUSE_POSITION,
+                       curses.BUTTON1_RELEASED):
+            self.souris(26, 1, bstate)
+        self.assertEqual(self.app.selection, ((0, 2), (4, 2)))
+        self.assertEqual(self.app.clipboard, "ABCDE")
+
     def test_le_clic_rapide_efface_la_selection(self):
         self.souris(24, 1, curses.BUTTON1_PRESSED)
         self.souris(26, 1, curses.BUTTON1_CLICKED)

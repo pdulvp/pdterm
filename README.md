@@ -146,7 +146,8 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
   les clics avec Ctrl (la plupart le font).
 - **Souris** : molette pour l'historique (flèches envoyées à
   l'application en écran alternatif), glisser pour sélectionner (copie
-  à la fin du glisser), clic milieu pour coller. Quand l'application
+  à la fin du glisser), double clic pour sélectionner et copier un mot,
+  clic milieu pour coller. Quand l'application
   hôte demande le suivi de souris (opencode, claude…), les événements
   lui sont transmis directement.
 - L'émulateur interne gère les couleurs 256 et truecolor, le gras, le
