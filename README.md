@@ -130,6 +130,8 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
   exemple la tâche en cours de claude) s'affiche, estompé, à côté de son
   nom dans la liste et dans la ligne de titre du terminal. Il disparaît
   quand l'agent s'arrête ; un titre identique au nom n'est pas répété.
+- **Nouvelle notification** : un « ◆ » s'affiche à droite de l'agent et
+  de son espace de travail. Il disparaît quand on les sélectionne.
 - **Liens** : **Ctrl+clic** ouvre ce qui est sous le pointeur. Les
   liens OSC 8 (soulignés) émis par l'agent, les adresses `http(s)://`
   et `mailto:` du texte s'ouvrent dans le navigateur ; un chemin de

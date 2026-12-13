@@ -494,6 +494,11 @@ class App:
         # atomique.
         self.popup_queue = deque(maxlen=10)
         self.notifications = NotificationHub(on_add=self._on_notification)
+        # Notifications pas encore vues : signalées par ◆ à droite de
+        # l'agent et de son espace jusqu'à leur sélection.
+        self.new_notifications = deque()    # ids reçus, à répartir
+        self.unread_agents = set()          # ids d'agents
+        self.unread_ws = set()              # ids d'espaces
         self.notify_server = None
         self.notify_port = None
         # Popup affiché, une notification à la fois, cinq secondes :
@@ -2892,6 +2897,7 @@ class App:
         self._buttons = []
         self._panel_buttons = []
         self._tick_popup()
+        self._update_unread()
         ws_names = self.store.names()
         self.ws_view = self._panel_view(self.ws_view, self.ws_cursor,
                                         len(ws_names),
@@ -2900,7 +2906,8 @@ class App:
         self._draw_panel(lay["ws"], "Espaces", ws_names,
                          self.ws_cursor, self.selected_ws,
                          self.focus == "workspaces", self._ws_badge,
-                         plus_action="add_ws", view=self.ws_view)
+                         plus_action="add_ws", view=self.ws_view,
+                         marker=self._ws_marker)
         agents = [a["name"] for a in self._agents()]
         self.ag_view = self._panel_view(self.ag_view, self.agent_cursor,
                                         len(agents),
@@ -2947,10 +2954,16 @@ class App:
         return _clean_title(getattr(sess, "title", ""), name)
 
     def _agent_marker(self, name):
-        """◷ à droite du nom d'un agent planifié."""
+        """À droite du nom d'un agent : ◷ s'il est planifié, ◆ s'il a
+        une nouvelle notification."""
         for a in self._agents():
-            if a["name"] == name and a.get("schedule"):
-                return "\u25f7"
+            if a["name"] == name:
+                signs = []
+                if a.get("schedule"):
+                    signs.append("\u25f7")
+                if a["id"] in self.unread_agents:
+                    signs.append("\u25c6")
+                return " ".join(signs)
         return ""
 
     def _agent_badge(self, name):
@@ -3562,6 +3575,32 @@ class App:
         """Rappel du hub, depuis le fil du serveur HTTP : la
         notification rejoint la file des popups."""
         self.popup_queue.append((agent_id, ts, status, message))
+        self.new_notifications.append(agent_id)
+
+    def _update_unread(self):
+        """Marque les notifications reçues, puis efface celles de
+        l'espace et de l'agent sélectionnés : on les a sous les yeux.
+
+        Appelée à chaque dessin, depuis le fil de l'interface.
+        """
+        while self.new_notifications:
+            agent_id = self.new_notifications.popleft()
+            for ws in self.store.workspaces:
+                if any(a["id"] == agent_id for a in ws["agents"]):
+                    self.unread_agents.add(agent_id)
+                    self.unread_ws.add(ws["id"])
+        ws = self.store.get(self.selected_ws)
+        if ws is None:
+            return
+        self.unread_ws.discard(ws["id"])
+        for a in ws["agents"]:
+            if a["name"] == self.selected_agent:
+                self.unread_agents.discard(a["id"])
+
+    def _ws_marker(self, name):
+        """◆ à droite d'un espace qui a une nouvelle notification."""
+        ws = self.store.get(name)
+        return "\u25c6" if ws and ws["id"] in self.unread_ws else ""
 
     def _tick_popup(self):
         """Retire le popup expiré, puis affiche le suivant de la file.
