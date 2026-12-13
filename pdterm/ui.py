@@ -2882,7 +2882,11 @@ class App:
         s.refresh()
 
     def _ws_badge(self, name):
-        return ""
+        """● si au moins un agent de l'espace est en cours."""
+        for (ws_name, _), sess in list(self.sessions.items()):
+            if ws_name == name and sess.is_running():
+                return "\u25cf"
+        return " "
 
     # Frames du spinner affiché à côté d'un agent qui travaille : sortie
     # récente ou CPU actif (Session.is_busy). Tourné par l'horloge, la

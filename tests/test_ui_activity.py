@@ -133,6 +133,15 @@ class TestSuiviActivite(unittest.TestCase):
         self.assertEqual(self.statuts(), ["ATTENTE"])
         self.assertEqual(self.app._agent_badge("a1"), "●")
 
+    def test_pastille_de_l_espace(self):
+        self.store.add_workspace("ws2", self.dir)
+        self.assertEqual(self.app._ws_badge("ws1"), "●")
+        self.assertEqual(self.app._ws_badge("ws2"), " ")
+        self.sess.busy = True           # pas de spinner sur l'espace
+        self.assertEqual(self.app._ws_badge("ws1"), "●")
+        self.sess.is_running = lambda: False
+        self.assertEqual(self.app._ws_badge("ws1"), " ")
+
     def test_agent_affiche_sans_popup(self):
         self.app.selected_agent = "a1"
         self.app.focus = "terminal"
