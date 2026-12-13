@@ -1275,11 +1275,16 @@ class App:
                 self.history_forced = None
                 self._sync_ws_cursor()
                 self._fit_displayed()
-                # Cliquer un agent affiche son terminal et y met le
-                # focus, comme Entrée dans la liste.
-                self.focus = "terminal"
-                # Double clic : démarre l'agent (sans effet s'il tourne).
+                # Cliquer un agent affiche son terminal ; le panneau
+                # Agents prend le focus, pour agir sur l'agent (réglages…)
+                # comme on le fait sur un espace. Le relâchement ne
+                # reprend pas le focus donné par un double clic.
+                if not bstate & curses.BUTTON1_RELEASED:
+                    self.focus = "agents"
+                # Double clic : démarre l'agent (sans effet s'il tourne)
+                # et met le focus sur son terminal, comme Entrée.
                 if self._agent_double_click(names[idx], bstate):
+                    self.focus = "terminal"
                     agent = self._scheduled_agent()
                     if agent is not None:
                         self._start_agent(agent)

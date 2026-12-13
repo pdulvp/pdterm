@@ -54,6 +54,14 @@ class TestDoubleClicAgent(unittest.TestCase):
         self.assertEqual(self.started, [])
         self.assertEqual(self.app.selected_agent, "a1")
 
+    def test_focus_reste_sur_le_panneau_agents(self):
+        self.click(0, curses.BUTTON1_PRESSED)
+        self.click(0, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.focus, "agents")
+        self.click(0, curses.BUTTON1_PRESSED)      # double clic
+        self.click(0, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.focus, "terminal")
+
     def test_agents_differents(self):
         self.click(0, curses.BUTTON1_CLICKED)
         self.click(1, curses.BUTTON1_CLICKED)
