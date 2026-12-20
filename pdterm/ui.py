@@ -1043,6 +1043,12 @@ class App:
             # PgUp/PgDown le déplacent, Suppr le retire.
             if self._queue_key(ch):
                 return
+            # Aucun lancement de la file sélectionné : Suppr supprime le
+            # journal sélectionné (demande de confirmation).
+            if (isinstance(ch, int) and ch == curses.KEY_DC
+                    and self._journal_view_visible() and self.launch_sel):
+                self._delete_launch_log()
+                return
             # Agent arrêté : [w] bascule le repli du journal.
             if ch == "w" and self._journal_view_visible():
                 self.journal_wrap = not self.journal_wrap
@@ -1955,21 +1961,21 @@ class App:
         if lx <= mx < lx + lw and ly <= my < ly + lh:
             if self._wheel_list("launch", bstate):
                 return
-            ws = self._ws()
-            agent = self._scheduled_agent()
-            if agent is not None:
-                launches = ([(agent["id"], f)
-                             for f in list_launches(ws["id"], agent["id"])]
-                            if ws else [])
-            else:
-                launches = self._ws_launches(ws) if ws else []
+            launches = self._launch_records(self._ws())
             idx = my - ly - 1 + self.launch_scroll
-            if 0 <= idx < len(launches) and self.launch_sel != launches[idx]:
-                self.launch_sel = launches[idx]
-                self.journal_scroll = 0
-                # Le contenu du journal change : la sélection ne veut
-                # plus rien dire.
-                self.jsel = None
+            if 0 <= idx < len(launches):
+                # Choisir un journal le met au clavier, comme un clic
+                # sur la file : [Suppr], [c], [o] et [w] agissent dessus,
+                # et rien d'autre n'est sélectionné (Suppr retirerait
+                # sinon le lancement de la file).
+                self.focus = "terminal"
+                self.queue_sel = None
+                if self.launch_sel != launches[idx]:
+                    self.launch_sel = launches[idx]
+                    self.journal_scroll = 0
+                    # Le contenu du journal change : la sélection ne
+                    # veut plus rien dire.
+                    self.jsel = None
             return
         self._say("agent arrêté — [s] ou Entrée démarre")
 
@@ -3437,11 +3443,7 @@ class App:
         agent = self._scheduled_agent() if self.selected_agent else None
         if ws is None:
             return
-        if agent is not None:
-            launches = [(agent["id"], f)
-                        for f in list_launches(ws["id"], agent["id"])]
-        else:
-            launches = self._ws_launches(ws)
+        launches = self._launch_records(ws)
         if launches and self.launch_sel not in launches:
             self.launch_sel = launches[0]
             self.launch_scroll = 0
@@ -3611,6 +3613,60 @@ class App:
                 self.launch_scroll = 0
                 self.journal_scroll = 0
                 self.jsel = None
+
+    def _launch_records(self, ws):
+        """Lancements listés dans l'historique : ceux de l'agent
+        sélectionné, sinon de tout l'espace ; plus récents d'abord."""
+        if ws is None:
+            return []
+        agent = self._scheduled_agent() if self.selected_agent else None
+        if agent is not None:
+            return [(agent["id"], f)
+                    for f in list_launches(ws["id"], agent["id"])]
+        return self._ws_launches(ws)
+
+    def _delete_launch_log(self):
+        """Supprime le journal sélectionné ([Suppr]), après confirmation.
+
+        Le fichier compagnon « .exit » part avec lui. La sélection passe
+        au journal suivant (le plus ancien), ou au précédent si c'était
+        le dernier. Un lancement en cours n'est pas concerné : il écrit
+        dans « .log.part » et n'est listé qu'une fois terminé.
+        """
+        ws = self._ws()
+        if ws is None or not self.launch_sel:
+            return
+        agent_id, filename = self.launch_sel
+        if not self._confirm("Supprimer le journal « %s » ?" % filename):
+            return
+        records = self._launch_records(ws)
+        try:
+            idx = records.index(self.launch_sel)
+        except ValueError:
+            idx = 0
+        directory = launch_log_dir(ws["id"], agent_id)
+        try:
+            os.unlink(os.path.join(directory, filename))
+        except FileNotFoundError:
+            pass                        # déjà parti : la liste se met à jour
+        except OSError as e:
+            self._say("suppression impossible : %s" % (e.strerror or e))
+            return
+        try:
+            os.unlink(os.path.join(directory, filename + ".exit"))
+        except OSError:
+            pass
+        if self.launch_sel in records:
+            records.remove(self.launch_sel)
+        self.launch_sel = records[min(idx, len(records) - 1)] \
+            if records else None
+        self.journal_scroll = 0
+        self.jsel = None
+        if self.launch_sel is not None:
+            vis = max(1, self._history_panels(
+                self._layout()["term"])[0][3] - 1)
+            self._scrollers["launch"].reveal(min(idx, len(records) - 1), vis)
+        self._say("journal supprimé")
 
     def _ws_launches(self, ws):
         """Tous les lancements de l'espace, agents confondus, du plus
@@ -4193,6 +4249,8 @@ class App:
             x += len(text)
         if self.focus == "terminal":
             hint = "Maj+Tab : sortir du terminal"
+            if self._journal_view_visible() and self.launch_sel:
+                hint = "Suppr : effacer le journal — Maj+Tab : sortir"
         elif self.focus == "workspaces":
             hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'espace"
         else:

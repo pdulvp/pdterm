@@ -109,7 +109,11 @@ côte à côte, séparés par des filets verticaux, au-dessus du journal.
   journal même s'il tourne. La saisie ne part pas à l'agent dans cette
   vue ; **Entrée**, **Échap** ou un clic gauche sur l'agent ramènent à
   son terminal. Dans cette vue, `c` copie le chemin du journal
-  sélectionné et `o` l'ouvre dans `$EDITOR`.
+  sélectionné et `o` l'ouvre dans `$EDITOR`. Un clic sur un lancement le
+  sélectionne et donne le clavier au panneau ; **Suppr** supprime alors
+  son journal (avec son code de sortie), après confirmation, et la
+  sélection passe au journal suivant. Si un lancement de la file est
+  sélectionné, **Suppr** retire celui-ci à la place.
 - **File d'attente** : démarrer un agent qui tourne déjà (bouton
   `[Démarrer]`, double clic, ou `f` dans la liste des agents) demande
   ses arguments et range ce lancement dans sa file ; il part dès que le
