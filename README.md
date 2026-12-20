@@ -78,6 +78,9 @@ les jonctions (╦ ╩ ╠ ╣ ╬) sont choisis d'après les filets voisins.
 Quand une liste déborde de son panneau (espaces, agents, lancements,
 notifications, file d'attente, journal), une barre de défilement `░▓`
 occupe sa dernière colonne ; la molette fait défiler chaque panneau.
+Les barres se manipulent à la souris : un clic sur le rail place la
+poignée sous le pointeur, et la poignée se glisse (le glisser continue
+même si le pointeur sort de la colonne).
 
 Un clic droit sur un agent, ou un agent arrêté, remplace le terminal
 par la vue historique : lancements, notifications et file d'attente

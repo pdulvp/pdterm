@@ -20,7 +20,8 @@ curses.init_pair = lambda n, f, b: None
 curses.color_pair = lambda n: 0
 
 from pdterm.store import Store  # noqa: E402
-from pdterm.ui import App, _box_char, _scrollbar_cells  # noqa: E402
+from pdterm.ui import (App, _box_char, _scrollbar_cells,  # noqa: E402
+                       _scrollbar_offset, _scrollbar_thumb, _scrollbar_top)
 
 
 class Grille:
@@ -463,6 +464,187 @@ class TestBarreDuJournal(unittest.TestCase):
         col = self._colonne()
         self.assertNotIn("░", col)
         self.assertNotIn("▓", col)
+
+
+class TestGeometrieDeLaBarre(unittest.TestCase):
+    def test_la_poignee_laisse_toujours_un_rail(self):
+        # total à peine plus grand que visible : la poignée remplirait
+        # la barre ; on garde une cellule de rail pour pouvoir la bouger.
+        self.assertEqual(_scrollbar_thumb(10, 11, 10), 9)
+        self.assertEqual(_scrollbar_thumb(1, 50, 5), 1)
+        cells = _scrollbar_cells(10, 11, 10, 0)
+        self.assertIn("░", cells)
+
+    def test_offset_est_l_inverse_de_top(self):
+        for height, total, visible in ((10, 40, 10), (7, 100, 6),
+                                       (20, 21, 20), (3, 9, 2)):
+            for offset in range(0, total - visible + 1):
+                top = _scrollbar_top(height, total, visible, offset)
+                back = _scrollbar_offset(height, total, visible, top)
+                # La même poignée : on retombe sur la même position.
+                self.assertEqual(
+                    _scrollbar_top(height, total, visible, back), top,
+                    (height, total, visible, offset))
+
+    def test_offset_borne(self):
+        self.assertEqual(_scrollbar_offset(10, 40, 10, -5), 0)
+        self.assertEqual(_scrollbar_offset(10, 40, 10, 99), 30)
+        self.assertEqual(_scrollbar_offset(1, 40, 10, 0), 0)
+
+
+class TestSourisSurLesBarres(unittest.TestCase):
+    def setUp(self):
+        from pdterm.session import launch_log_dir
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.dir = tempfile.mkdtemp()
+        store = Store(os.path.join(self.dir, "config.json"))
+        store.add_workspace("ws1", self.dir)
+        for i in range(14):
+            store.add_agent("ws1", "a%d" % i, "true")
+        ws = store.get("ws1")
+        self.a0 = ws["agents"][0]
+        d = launch_log_dir(ws["id"], self.a0["id"])
+        os.makedirs(d, exist_ok=True)
+        self.name = "20261216-130000-1.log"
+        with open(os.path.join(d, self.name), "w") as f:
+            f.write("".join("ligne %d\n" % i for i in range(120)))
+        self.app = App(None, store)
+        self.app.colors_n = 256
+        self.app.stdscr = Grille(24, 120)
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a0"
+        self.app.history_forced = ("ws1", "a0")
+        self.app.focus = "terminal"
+        self.app.launch_sel = (self.a0["id"], self.name)
+        for i in range(40):
+            self.app.notifications.add(self.a0["id"], "REPOS", "m%d" % i)
+        self.app.queue[self.a0["id"]] = [{"label": "T=%d" % i}
+                                         for i in range(40)]
+        self.app._draw()
+        self._getmouse = curses.getmouse
+
+    def tearDown(self):
+        curses.getmouse = self._getmouse
+
+    def _evt(self, x, y, bstate):
+        curses.getmouse = lambda: (0, x, y, 0, bstate)
+        self.app._handle_mouse()
+        self.app.stdscr.erase()
+        self.app._draw()           # comme la boucle : la géométrie suit
+
+    def _bar(self, key):
+        x, y, height, total, visible, offset = self.app._bars[key]
+        return x, y, height, total, visible, offset
+
+    def test_les_six_barres_sont_enregistrees(self):
+        self.assertEqual(set(self.app._bars),
+                         {"ag", "journal", "notif", "queue"} |
+                         ({"launch"} & set(self.app._bars)))
+        for key in ("notif", "queue", "journal", "ag"):
+            x, y, height, total, visible, offset = self._bar(key)
+            self.assertGreater(total, visible, key)
+
+    def test_clic_sur_le_rail_saute_sous_le_pointeur(self):
+        x, y, height, total, visible, offset = self._bar("notif")
+        self._evt(x, y + height - 1, curses.BUTTON1_CLICKED)
+        self.assertGreater(self.app.notif_scroll, 0)
+        # La poignée est centrée sous le pointeur, bornée en bas.
+        x, y, height, total, visible, offset = self._bar("notif")
+        self.assertEqual(offset, total - visible)
+
+    def test_clic_sur_la_barre_de_la_file_ne_selectionne_rien(self):
+        x, y, height, total, visible, offset = self._bar("queue")
+        self._evt(x, y + 1, curses.BUTTON1_PRESSED)
+        self._evt(x, y + 1, curses.BUTTON1_RELEASED)
+        self.assertIsNone(self.app.queue_sel)
+        self.assertIsNone(self.app._bar_drag)
+
+    def test_glisser_la_poignee_de_la_file(self):
+        x, y, height, total, visible, offset = self._bar("queue")
+        self._evt(x, y, curses.BUTTON1_PRESSED)          # sur la poignée
+        self.assertEqual(self.app._bar_drag[0], "queue")
+        # Mouvement seul jusqu'en bas, puis au-delà de la barre.
+        self._evt(x, y + height - 1, curses.REPORT_MOUSE_POSITION)
+        self.assertEqual(self._bar("queue")[5], total - visible)
+        # Retour au milieu : la liste suit, hors de la colonne aussi.
+        self._evt(x - 7, y + height // 2, curses.REPORT_MOUSE_POSITION)
+        mid = self._bar("queue")[5]
+        self.assertTrue(0 < mid < total - visible, mid)
+        self._evt(x - 7, y, curses.BUTTON1_RELEASED)
+        self.assertEqual(self._bar("queue")[5], 0)
+        self.assertIsNone(self.app._bar_drag)
+        self.assertIsNone(self.app.queue_sel)
+
+    def test_glisser_le_journal(self):
+        x, y, height, total, visible, offset = self._bar("journal")
+        # Par défaut : dernières lignes, poignée en bas.
+        self.assertEqual(offset, total - visible)
+        self._evt(x, y + height - 1, curses.BUTTON1_PRESSED)
+        self._evt(x, y, curses.REPORT_MOUSE_POSITION)
+        self.assertEqual(self._bar("journal")[5], 0)
+        self.assertEqual(self.app.journal_scroll, total - visible)
+        self._evt(x, y, curses.BUTTON1_RELEASED)
+        self.assertIsNone(self.app._bar_drag)
+        # Le journal n'a pas gardé de sélection : le glisser sur la
+        # barre n'a pas ancré de texte.
+        self.assertIsNone(self.app.jsel)
+
+    def test_la_barre_des_agents_fait_defiler_sans_changer_la_selection(self):
+        x, y, height, total, visible, offset = self._bar("ag")
+        agent = self.app.selected_agent
+        self._evt(x, y + height - 1, curses.BUTTON1_CLICKED)
+        self.assertGreater(self.app.ag_view, 0)
+        self.assertEqual(self.app.selected_agent, agent)
+
+    def test_barre_des_lancements(self):
+        from pdterm.session import launch_log_dir
+        ws = self.app.store.get("ws1")
+        d = launch_log_dir(ws["id"], self.a0["id"])
+        for i in range(30):
+            with open(os.path.join(d, "202612%02d-100000-1.log" % (i + 1)),
+                      "w") as f:
+                f.write("x\n")
+        self.app.stdscr.erase()
+        self.app._draw()
+        x, y, height, total, visible, offset = self._bar("launch")
+        self.assertGreater(total, visible)
+        self._evt(x, y + height - 1, curses.BUTTON1_PRESSED)
+        self._evt(x, y + height - 1, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.launch_scroll, total - visible)
+        # Le lancement affiché n'a pas changé : pas de clic sur une ligne.
+        self.assertEqual(self.app.launch_sel, (self.a0["id"], self.name))
+
+    def test_hors_barre_le_clic_garde_son_comportement(self):
+        # Un clic sur une ligne de la file, une colonne avant la barre,
+        # sélectionne toujours le lancement.
+        x, y, height, total, visible, offset = self._bar("queue")
+        self._evt(x - 3, y + 1, curses.BUTTON1_PRESSED)
+        self.assertIsNotNone(self.app.queue_sel)
+        self.assertIsNone(self.app._bar_drag)
+
+    def test_la_molette_sur_la_barre_defile_toujours(self):
+        x, y, height, total, visible, offset = self._bar("notif")
+        wheel = getattr(curses, "BUTTON5_PRESSED", 0x200000)
+        self._evt(x, y + 1, wheel)
+        self.assertGreater(self.app.notif_scroll, 0)
+
+    def test_pas_de_barre_pas_de_geste(self):
+        # Vue terminal d'un agent qui tourne : les barres de l'historique
+        # ne sont pas dessinées, donc ne répondent pas à la souris.
+        self.app.store.add_agent("ws1", "veille", "sleep 30")
+        ws = self.app.store.get("ws1")
+        ag = [a for a in ws["agents"] if a["name"] == "veille"][0]
+        self.app.selected_agent = "veille"
+        self.app.history_forced = None
+        self.app._spawn_session(ws, ag)
+        try:
+            self.app.stdscr.erase()
+            self.app._draw()
+            for key in ("notif", "queue", "journal", "launch"):
+                self.assertNotIn(key, self.app._bars)
+            self.assertIsNone(self.app._bar_at(119, 5))
+        finally:
+            self.app.sessions[("ws1", "veille")].kill()
 
 
 if __name__ == "__main__":

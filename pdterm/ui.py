@@ -367,11 +367,39 @@ def _scrollbar_cells(height, total, visible, offset):
     """
     if height < 1 or visible < 1 or total <= visible:
         return None
-    thumb = max(1, min(height, round(height * visible / total)))
-    span = total - visible
-    top = round((height - thumb) * max(0, min(offset, span)) / span)
+    thumb = _scrollbar_thumb(height, total, visible)
+    top = _scrollbar_top(height, total, visible, offset)
     return [SCROLL_THUMB if top <= i < top + thumb else SCROLL_TRACK
             for i in range(height)]
+
+
+def _scrollbar_thumb(height, total, visible):
+    """Hauteur de la poignée : proportionnelle à la part visible, au
+    moins une cellule, et un rail reste visible dès que la barre a deux
+    lignes (sinon la poignée la remplirait sans qu'on puisse la bouger)."""
+    thumb = max(1, round(height * visible / total))
+    return min(thumb, max(1, height - 1))
+
+
+def _scrollbar_top(height, total, visible, offset):
+    """Ligne (0 en haut de la barre) où commence la poignée."""
+    thumb = _scrollbar_thumb(height, total, visible)
+    span = total - visible
+    if span <= 0:
+        return 0
+    return round((height - thumb) * max(0, min(offset, span)) / span)
+
+
+def _scrollbar_offset(height, total, visible, top):
+    """Décalage de la liste quand la poignée commence à la ligne `top` :
+    l'inverse de _scrollbar_top, borné à 0 … total − visible."""
+    thumb = _scrollbar_thumb(height, total, visible)
+    room = height - thumb
+    span = total - visible
+    if room <= 0 or span <= 0:
+        return 0
+    top = max(0, min(top, room))
+    return round(span * top / room)
 
 
 def _box_char(up, down, left, right, vertical=False):
@@ -559,6 +587,11 @@ class App:
         # puis tracées d'un coup (voir _draw_rules).
         self._rules_h = set()
         self._rules_v = set()
+        # Barres de défilement de l'image en cours : clé -> géométrie,
+        # pour la souris. `_bar_drag` : (clé, ligne saisie dans la
+        # poignée) pendant un glisser.
+        self._bars = {}
+        self._bar_drag = None
         self._panel_buttons = []    # (y, x0, x1, action) des panneaux
         self._term_button = None    # (x0, x1) du bouton copier du terminal
         self._panel_consumed = False
@@ -1296,6 +1329,8 @@ class App:
         except curses.error:
             return
         if self._forward_drag(mx, my, bstate):
+            return
+        if self._scrollbar_mouse(mx, my, bstate):
             return
         # Mouvement seul (REPORT_MOUSE_POSITION sans bit de bouton) :
         # hors du terminal, rien à faire — les panneaux ne réagissent
@@ -3094,6 +3129,7 @@ class App:
         self._panel_buttons = []
         self._rules_h = set()
         self._rules_v = set()
+        self._bars = {}
         self._tick_popup()
         self._update_unread()
         ws_names = self.store.names()
@@ -3105,7 +3141,7 @@ class App:
                          self.ws_cursor, self.selected_ws,
                          self.focus == "workspaces", self._ws_badge,
                          plus_action="add_ws", view=self.ws_view,
-                         marker=self._ws_marker)
+                         marker=self._ws_marker, bar_key="ws")
         agents = [a["name"] for a in self._agents()]
         self.ag_view = self._panel_view(self.ag_view, self.agent_cursor,
                                         len(agents),
@@ -3117,7 +3153,7 @@ class App:
                          bottom_buttons=[("Démarrer", "start"),
                                          ("Arrêter", "stop")],
                          view=self.ag_view, suffix=self._agent_title,
-                         marker=self._agent_marker)
+                         marker=self._agent_marker, bar_key="ag")
         if lay.get("sched"):
             self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
@@ -3181,7 +3217,7 @@ class App:
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,
                     badge=None, plus_action=None, bottom_buttons=None,
-                    view=0, suffix=None, marker=None):
+                    view=0, suffix=None, marker=None, bar_key=None):
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
@@ -3251,8 +3287,8 @@ class App:
             if ch != " ":
                 self._safe_addstr(s, y + 1 + 2 * k, x, ch * cw, orange)
         if cw < w:
-            self._draw_scrollbar(x + w - 1, y + 1, rows_avail, len(items),
-                                 n_vis, view)
+            self._draw_scrollbar(bar_key, x + w - 1, y + 1, rows_avail,
+                                 len(items), n_vis, view)
         # Boutons d'action sur la dernière ligne du panneau : le bouton
         # seul est orange, l'espace qui suit reste noir.
         if bottom_buttons and h >= 2:
@@ -3513,8 +3549,8 @@ class App:
                 self._safe_addstr(s, ly + 1 + i, lx, plain)
                 self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
         if cw < lw:
-            self._draw_scrollbar(lx + lw - 1, ly + 1, vis, len(launches),
-                                 vis, self.launch_scroll)
+            self._draw_scrollbar("launch", lx + lw - 1, ly + 1, vis,
+                                 len(launches), vis, self.launch_scroll)
         # Panneau du haut droit : les notifications.
         self._draw_notifications(nstr, agent)
         # À sa droite : la file d'attente.
@@ -3585,8 +3621,8 @@ class App:
         # le texte (jw - 2 colonnes à partir de jx + 1). La poignée est en
         # haut sur les premières lignes du journal, en bas sur les
         # dernières ; le décalage compté depuis le haut est `start`.
-        self._draw_scrollbar(jx + jw - 1, jy + 1, jh - 1, len(lines),
-                             jh - 1, start)
+        self._draw_scrollbar("journal", jx + jw - 1, jy + 1, jh - 1,
+                             len(lines), jh - 1, start)
 
     def _follow_finished_sessions(self):
         """Affiche le journal d'un agent qui vient de se terminer.
@@ -3683,8 +3719,8 @@ class App:
                     name, message)
             self._safe_addstr(s, y + 1 + i, x, line[:cw])
         if cw < w:
-            self._draw_scrollbar(x + w - 1, y + 1, vis, len(items), vis,
-                                 self.notif_scroll)
+            self._draw_scrollbar("notif", x + w - 1, y + 1, vis, len(items),
+                                 vis, self.notif_scroll)
 
     def _click_queue(self, row):
         """Clic sur la ligne `row` de la file : sélectionne ce lancement
@@ -3787,8 +3823,8 @@ class App:
             else:
                 self._safe_addstr(s, y + 1 + i, x, line[:cw])
         if cw < w:
-            self._draw_scrollbar(x + w - 1, y + 1, vis, len(items), vis,
-                                 self.queue_scroll)
+            self._draw_scrollbar("queue", x + w - 1, y + 1, vis, len(items),
+                                 vis, self.queue_scroll)
 
     def _ws_notifications(self, ws):
         """Notifications de tous les agents de l'espace, les plus
@@ -4009,17 +4045,101 @@ class App:
         self._safe_addstr(self.stdscr, y, x + 1, shown, attr)
         self._rule_h(y, x + 1 + _columns(shown), end)
 
-    def _draw_scrollbar(self, x, y, height, total, visible, offset):
+    def _draw_scrollbar(self, key, x, y, height, total, visible, offset):
         """Barre de défilement ░▓ dans la colonne x, de la ligne y sur
-        `height` lignes ; rien si la liste tient en entier."""
+        `height` lignes ; rien si la liste tient en entier.
+
+        `key` désigne la liste ("ws", "ag", "launch", "journal", "notif",
+        "queue") : la géométrie est mémorisée pour que la souris puisse
+        cliquer et glisser la barre (voir _scrollbar_mouse).
+        """
         cells = _scrollbar_cells(height, total, visible, offset)
         if cells is None:
             return
+        self._bars[key] = (x, y, height, total, visible, offset)
         orange = self._ui_orange_attr()
         for i, ch in enumerate(cells):
             self._safe_addstr(self.stdscr, y + i, x, ch,
                               orange | (curses.A_DIM
                                         if ch == SCROLL_TRACK else 0))
+
+    def _bar_set(self, key, offset):
+        """Place la liste `key` à `offset` éléments depuis le haut.
+
+        Le décalage vient de la barre : il est borné à la liste, et
+        chaque liste le range dans sa propre variable de défilement.
+        """
+        offset = max(0, int(offset))
+        if key in ("ws", "ag"):
+            names = (self.store.names() if key == "ws"
+                     else [a["name"] for a in self._agents()])
+            self._wheel_panel(key, self._layout()[key], len(names),
+                              offset - getattr(self, key + "_view"))
+        elif key == "launch":
+            self.launch_scroll = offset
+        elif key == "notif":
+            self.notif_scroll = offset
+        elif key == "queue":
+            self.queue_scroll = offset
+        elif key == "journal":
+            # Le journal se défile depuis son bas : lignes cachées sous
+            # la fenêtre (le dessin ramène un excès à la limite).
+            _, _, _, total, visible, _ = self._bars["journal"]
+            self.journal_scroll = max(0, total - visible - offset)
+
+    def _bar_at(self, mx, my):
+        """Clé de la barre sous le point (mx, my), ou None."""
+        for key, (x, y, height, _, _, _) in self._bars.items():
+            if mx == x and y <= my < y + height:
+                return key
+        return None
+
+    def _bar_move(self, key, my, grab):
+        """Place la poignée de `key` pour que la ligne `grab` de la
+        poignée soit sous le pointeur (ligne d'écran my)."""
+        if key not in self._bars:
+            return
+        _, y, height, total, visible, _ = self._bars[key]
+        self._bar_set(key, _scrollbar_offset(height, total, visible,
+                                             my - y - grab))
+
+    def _scrollbar_mouse(self, mx, my, bstate):
+        """Clic et glisser sur une barre de défilement.
+
+        Pression sur la poignée : on la saisit là où on l'a touchée.
+        Pression sur le rail : la poignée saute sous le pointeur,
+        centrée, et reste saisie. Un clic rapide (pression et
+        relâchement fondus par ncurses) saute de même. Le mouvement
+        suit alors le pointeur, même hors de la barre ; le relâchement
+        finit le geste. Renvoie True si l'événement est consommé.
+        """
+        if self._bar_drag is not None:
+            key, grab = self._bar_drag
+            if self._motion_seule(bstate):
+                self._bar_move(key, my, grab)
+                return True
+            if bstate & curses.BUTTON1_RELEASED:
+                self._bar_move(key, my, grab)
+                self._bar_drag = None
+                return True
+            self._bar_drag = None       # autre geste : le glisser est fini
+            return False
+        if not bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+            return False
+        key = self._bar_at(mx, my)
+        if key is None:
+            return False
+        x, y, height, total, visible, offset = self._bars[key]
+        top = _scrollbar_top(height, total, visible, offset)
+        thumb = _scrollbar_thumb(height, total, visible)
+        if top <= my - y < top + thumb:
+            grab = my - y - top
+        else:
+            grab = thumb // 2
+            self._bar_move(key, my, grab)
+        if bstate & curses.BUTTON1_PRESSED:
+            self._bar_drag = (key, grab)
+        return True
 
     def _dialog_border(self, win):
         """Cadre en double trait d'une boîte de dialogue : ╔═╗ ║ ╚═╝.
