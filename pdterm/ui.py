@@ -4124,9 +4124,18 @@ class App:
                 return True
             self._bar_drag = None       # autre geste : le glisser est fini
             return False
+        key = self._bar_at(mx, my)
+        if (key is not None and bstate & curses.BUTTON1_RELEASED
+                and self.selection is None and self.jsel is None):
+            # Relâchement sans glisser en cours : la pression a été
+            # absorbée par ncurses (mouvement arrivé dans le
+            # mouseinterval), on n'a jamais saisi la poignée. Le laisser
+            # passer sélectionnerait la ligne voisine (_click_list,
+            # _click_queue) : on le consomme. Avec une sélection de texte
+            # en cours, il lui appartient : _handle_mouse la copie.
+            return True
         if not bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
             return False
-        key = self._bar_at(mx, my)
         if key is None:
             return False
         x, y, height, total, visible, offset = self._bars[key]

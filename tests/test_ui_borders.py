@@ -613,6 +613,34 @@ class TestSourisSurLesBarres(unittest.TestCase):
         self.assertEqual(self.app.launch_scroll, total - visible)
         # Le lancement affiché n'a pas changé : pas de clic sur une ligne.
         self.assertEqual(self.app.launch_sel, (self.a0["id"], self.name))
+        # Relâchement orphelin sur la barre : pas de lancement sélectionné.
+        self._evt(x, y + 2, curses.BUTTON1_RELEASED)
+        self.assertEqual(self.app.launch_sel, (self.a0["id"], self.name))
+
+    def test_relachement_orphelin_ne_selectionne_rien(self):
+        # Pression absorbée par ncurses : seul le relâchement arrive sur
+        # la barre. Il ne doit pas sélectionner la ligne voisine.
+        for key, attr, row in (("queue", "queue_sel", 1),
+                               ("ag", "agent_cursor", 4),   # 3e agent
+                               ("notif", "notif_scroll", 1)):
+            x, y, height, total, visible, offset = self._bar(key)
+            avant = getattr(self.app, attr)
+            self._evt(x, y + row, curses.BUTTON1_RELEASED)
+            self.assertEqual(getattr(self.app, attr), avant, key)
+        self.assertEqual(self.app.selected_agent, "a0")
+        self.assertIsNone(self.app._bar_drag)
+
+    def test_relachement_sur_la_barre_copie_la_selection_du_journal(self):
+        # Un glisser de texte commencé dans le journal et relâché au-dessus
+        # de la barre garde son comportement : extension puis copie.
+        appels = []
+        self.app.jsel = object()
+        self.app._journal_extend = lambda mx, my: appels.append("extend")
+        self.app._copy_journal_selection = lambda: appels.append("copy")
+        x, y, height, total, visible, offset = self._bar("journal")
+        curses.getmouse = lambda: (0, x, y + 2, 0, curses.BUTTON1_RELEASED)
+        self.app._handle_mouse()
+        self.assertEqual(appels, ["extend", "copy"])
 
     def test_hors_barre_le_clic_garde_son_comportement(self):
         # Un clic sur une ligne de la file, une colonne avant la barre,
