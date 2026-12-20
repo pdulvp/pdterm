@@ -2760,7 +2760,7 @@ class App:
         try:
             while True:
                 win.erase()
-                win.border()
+                self._dialog_border(win)
                 self._safe_addstr(win, 1, 2, title[:w - 4], curses.A_BOLD)
                 shown = text[-(w - 6):]
                 self._safe_addstr(win, 2, 2, shown)
@@ -2808,7 +2808,7 @@ class App:
         try:
             while True:
                 win.erase()
-                win.border()
+                self._dialog_border(win)
                 self._safe_addstr(win, 1, 2, question[:w - 4], curses.A_BOLD)
                 self._safe_addstr(win, 3, 2, "[o] oui   [n] non — Entrée : oui",
                                   curses.A_DIM)
@@ -2861,7 +2861,7 @@ class App:
 
         def render():
             win.erase()
-            win.border()
+            self._dialog_border(win)
             self._safe_addstr(win, 1, 2, title[:w - 4], curses.A_BOLD)
             for i, label in enumerate(labels):
                 self._safe_addstr(win, 2 + i, 2,
@@ -3917,6 +3917,27 @@ class App:
         shown = text[:max(0, end - x - 1)]
         self._safe_addstr(self.stdscr, y, x + 1, shown, attr)
         self._rule_h(y, x + 1 + _columns(shown), end)
+
+    def _dialog_border(self, win):
+        """Cadre en double trait d'une boîte de dialogue : ╔═╗ ║ ╚═╝.
+
+        Tracé à la main : `win.border()` n'a que le simple trait. La
+        dernière cellule (coin bas droit) s'écrit par insstr, qui
+        n'avance pas le curseur — addstr y lèverait une erreur.
+        """
+        h, w = win.getmaxyx()
+        if h < 2 or w < 2:
+            return
+        attr = self._ui_orange_attr()
+        self._safe_addstr(win, 0, 0, "╔" + "═" * (w - 2) + "╗", attr)
+        for y in range(1, h - 1):
+            self._safe_addstr(win, y, 0, "║", attr)
+            self._safe_addstr(win, y, w - 1, "║", attr)
+        self._safe_addstr(win, h - 1, 0, "╚" + "═" * (w - 2), attr)
+        try:
+            win.insstr(h - 1, w - 1, "╝", attr)
+        except curses.error:
+            pass
 
     def _draw_rules(self):
         """Trace tous les filets enregistrés, en double trait.

@@ -256,5 +256,52 @@ class TestFiletsDuTerminal(unittest.TestCase):
         self.assertEqual((y, x0, x1), (0, sep_x - 6, sep_x - 1))
 
 
+class FenetreFactice(Grille):
+    """Fenêtre de dialogue : addstr comme curses, insstr sans avance."""
+
+    def addstr(self, y, x, text, attr=0):
+        # Comme curses : écrire la dernière cellule lève une erreur.
+        if y == self.rows - 1 and x + len(str(text)) >= self.cols:
+            Grille.addstr(self, y, x, str(text)[:self.cols - 1 - x], attr)
+            raise curses.error("coin bas droit")
+        Grille.addstr(self, y, x, text, attr)
+
+    def insstr(self, y, x, text, attr=0):
+        Grille.addstr(self, y, x, text, attr)
+
+
+class TestCadreDesDialogues(unittest.TestCase):
+    def setUp(self):
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.dir = tempfile.mkdtemp()
+        store = Store(os.path.join(self.dir, "config.json"))
+        self.app = App(None, store)
+        self.app.colors_n = 256
+
+    def test_quatre_coins_et_bords_en_double_trait(self):
+        win = FenetreFactice(7, 30)
+        self.app._dialog_border(win)
+        self.assertEqual(win.ligne(0), "╔" + "═" * 28 + "╗")
+        self.assertEqual(win.ligne(6), "╚" + "═" * 28 + "╝")
+        for y in range(1, 6):
+            self.assertEqual(win.cellule(y, 0), "║")
+            self.assertEqual(win.cellule(y, 29), "║")
+            self.assertEqual(win.ligne(y)[1:29], " " * 28)
+
+    def test_fenetre_minimale(self):
+        win = FenetreFactice(2, 2)
+        self.app._dialog_border(win)
+        self.assertEqual(win.ligne(0), "╔╗")
+        self.assertEqual(win.ligne(1), "╚╝")
+
+    def test_les_dialogues_n_utilisent_plus_le_simple_trait(self):
+        import inspect
+        import re
+        import pdterm.ui as ui
+        # Aucun appel win.border() : les commentaires peuvent le citer.
+        self.assertIsNone(re.search(r"(?m)^\s*win\.border\(\)",
+                                    inspect.getsource(ui)))
+
+
 if __name__ == "__main__":
     unittest.main()
