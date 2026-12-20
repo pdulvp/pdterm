@@ -28,6 +28,12 @@ import unicodedata
 from collections import deque
 
 from . import vt
+from .scroll import (SCROLL_THUMB, SCROLL_TRACK, Scroller,  # noqa: E402
+                     content_width)
+from .scroll import scrollbar_cells as _scrollbar_cells  # noqa: E402
+from .scroll import scrollbar_offset as _scrollbar_offset  # noqa: E402
+from .scroll import scrollbar_thumb as _scrollbar_thumb  # noqa: E402
+from .scroll import scrollbar_top as _scrollbar_top  # noqa: E402
 from .notify import NotificationHub, start_notify_server  # noqa: E402
 from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
                       list_launches, migrate_log_dir, read_launch_tail)
@@ -351,57 +357,6 @@ _BOX_CHARS = {
 }
 
 
-# Barre de défilement : rail et poignée.
-SCROLL_TRACK = "\u2591"     # ░
-SCROLL_THUMB = "\u2593"     # ▓
-
-
-def _scrollbar_cells(height, total, visible, offset):
-    """Cellules d'une barre de défilement verticale, de haut en bas.
-
-    `height` : lignes de la barre ; `total` : éléments de la liste ;
-    `visible` : éléments affichés ; `offset` : index du premier affiché.
-    La poignée (▓) est proportionnelle à la part visible, au moins une
-    cellule ; le rail (░) l'entoure. None quand tout tient à l'écran :
-    pas de barre.
-    """
-    if height < 1 or visible < 1 or total <= visible:
-        return None
-    thumb = _scrollbar_thumb(height, total, visible)
-    top = _scrollbar_top(height, total, visible, offset)
-    return [SCROLL_THUMB if top <= i < top + thumb else SCROLL_TRACK
-            for i in range(height)]
-
-
-def _scrollbar_thumb(height, total, visible):
-    """Hauteur de la poignée : proportionnelle à la part visible, au
-    moins une cellule, et un rail reste visible dès que la barre a deux
-    lignes (sinon la poignée la remplirait sans qu'on puisse la bouger)."""
-    thumb = max(1, round(height * visible / total))
-    return min(thumb, max(1, height - 1))
-
-
-def _scrollbar_top(height, total, visible, offset):
-    """Ligne (0 en haut de la barre) où commence la poignée."""
-    thumb = _scrollbar_thumb(height, total, visible)
-    span = total - visible
-    if span <= 0:
-        return 0
-    return round((height - thumb) * max(0, min(offset, span)) / span)
-
-
-def _scrollbar_offset(height, total, visible, top):
-    """Décalage de la liste quand la poignée commence à la ligne `top` :
-    l'inverse de _scrollbar_top, borné à 0 … total − visible."""
-    thumb = _scrollbar_thumb(height, total, visible)
-    room = height - thumb
-    span = total - visible
-    if room <= 0 or span <= 0:
-        return 0
-    top = max(0, min(top, room))
-    return round(span * top / room)
-
-
 def _box_char(up, down, left, right, vertical=False):
     """Caract\u00e8re double trait d'une cellule de filet.
 
@@ -538,7 +493,24 @@ def _columns(text):
                else 1 for c in text)
 
 
+def _scroll_property(key):
+    """Propriété `App.<liste>_scroll` : la position du Scroller `key`.
+
+    Garde l'ancien nom d'attribut (lu et écrit partout, remis à zéro au
+    changement de lancement) tandis que l'état vit dans le Scroller."""
+    return property(lambda self: self._scrollers[key].pos,
+                    lambda self, v: setattr(self._scrollers[key], "pos", v))
+
+
 class App:
+    # Positions de défilement de la vue historique : lancements et
+    # notifications et file depuis le haut, journal depuis son bas
+    # (dernières lignes à défilement nul).
+    launch_scroll = _scroll_property("launch")
+    notif_scroll = _scroll_property("notif")
+    queue_scroll = _scroll_property("queue")
+    journal_scroll = _scroll_property("journal")
+
     """Boucle principale : dessin, clavier, souris."""
 
     def __init__(self, stdscr, store):
@@ -602,15 +574,13 @@ class App:
         # dialogue et démarrages planifiés silencieux.
         self.args_values = {}
         self.launch_sel = None      # lancement affiché dans l'historique
-        # Défilement de la vue historique : les lancements depuis le
-        # haut de leur liste, le journal depuis son bas (dernières
-        # lignes à défilement nul).
-        self.launch_scroll = 0
-        self.journal_scroll = 0
-        # Premier élément affiché des panneaux notifications et file
-        # d'attente (vue historique), depuis le haut de leur liste.
-        self.notif_scroll = 0
-        self.queue_scroll = 0
+        # Défilement de la vue historique (voir scroll.Scroller).
+        self._scrollers = {
+            "launch": Scroller(),
+            "notif": Scroller(),
+            "queue": Scroller(),
+            "journal": Scroller(from_bottom=True),
+        }
         # Repli des lignes du journal à la largeur du panneau ([w]) :
         # inactif par défaut, les lignes trop longues sont tronquées.
         self.journal_wrap = False
@@ -1907,9 +1877,8 @@ class App:
             return
         jh = self._journal_rect[3]
         vis = max(1, jh - 1)
-        limit = max(0, len(lines) - vis)
-        self.journal_scroll = max(
-            0, min(limit, self.journal_scroll - self._drag_dir * SCROLL_STEP))
+        self._scrollers["journal"].move(self._drag_dir * SCROLL_STEP)
+        self._scrollers["journal"].clamp(len(lines), vis)
         end = len(lines) - self.journal_scroll
         start = max(0, end - vis)
         if self._drag_dir < 0:
@@ -1962,30 +1931,20 @@ class App:
             return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
-            if self.mouse4(bstate):
-                self.notif_scroll = max(0, self.notif_scroll - SCROLL_STEP)
-            elif self.mouse5(bstate):
-                self.notif_scroll += SCROLL_STEP
+            self._wheel_list("notif", bstate)
             return
         qy, qx, qw, qh = qstr
         if qx <= mx < qx + qw and qy <= my < qy + qh:
-            if self.mouse4(bstate):
-                self.queue_scroll = max(0, self.queue_scroll - SCROLL_STEP)
-                return
-            if self.mouse5(bstate):
-                self.queue_scroll += SCROLL_STEP
+            if self._wheel_list("queue", bstate):
                 return
             if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
                 self._click_queue(my - qy - 1)
             return
         jy, jx, jw, jh = logr
         if jx <= mx < jx + jw and jy <= my < jy + jh:
-            if self.mouse4(bstate):
-                self.journal_scroll += SCROLL_STEP
-            elif self.mouse5(bstate):
-                self.journal_scroll = max(0,
-                                          self.journal_scroll - SCROLL_STEP)
-            elif bstate & curses.BUTTON1_PRESSED:
+            if self._wheel_list("journal", bstate):
+                return
+            if bstate & curses.BUTTON1_PRESSED:
                 self._journal_anchor(mx, my)
             elif bstate & curses.BUTTON1_CLICKED:
                 # Clic rapide : pression et relâchement en moins de
@@ -1994,11 +1953,7 @@ class App:
             return
         ly, lx, lw, lh = lstr
         if lx <= mx < lx + lw and ly <= my < ly + lh:
-            if self.mouse4(bstate):
-                self.launch_scroll = max(0, self.launch_scroll - SCROLL_STEP)
-                return
-            if self.mouse5(bstate):
-                self.launch_scroll += SCROLL_STEP
+            if self._wheel_list("launch", bstate):
                 return
             ws = self._ws()
             agent = self._scheduled_agent()
@@ -3243,7 +3198,7 @@ class App:
         n_vis = self._panel_items_visible(rows_avail)
         # Liste plus longue que la fenêtre : la dernière colonne porte la
         # barre de défilement, le contenu s'arrête avant.
-        cw = w - 1 if len(items) > n_vis else w
+        cw = content_width(w, len(items), n_vis)
         shown = items[view:view + n_vis]
         highlighted = []
         for i, name in enumerate(shown):
@@ -3502,11 +3457,10 @@ class App:
         # La fenêtre des lancements reste ancrée : un défilement au-delà
         # des bornes est ramené à la dernière page utile.
         vis = max(0, lh - 1)
-        self.launch_scroll = max(0, min(self.launch_scroll,
-                                        max(0, len(launches) - vis)))
+        self._scrollers["launch"].clamp(len(launches), vis)
         # Barre de défilement dans la dernière colonne du panneau, si la
         # liste déborde : le contenu s'arrête avant.
-        cw = lw - 1 if len(launches) > vis else lw
+        cw = content_width(lw, len(launches), vis)
         # Panneau du haut gauche : les derniers lancements.
         orange = self._ui_orange_attr()
         self._title_row(ly, lx, lx + lw, " LANCEMENTS ", orange)
@@ -3586,8 +3540,7 @@ class App:
             lines = self._wrap_lines(lines, max(4, jw - 2))
         # Défilement du journal : offset en lignes depuis le bas ; les
         # dernières lignes restent visibles à offset nul.
-        self.journal_scroll = max(0, min(self.journal_scroll,
-                                         max(0, len(lines) - (jh - 1))))
+        self._scrollers["journal"].clamp(len(lines), jh - 1)
         if self.journal_scroll:
             label += " (−%d lignes)" % self.journal_scroll
         if self.journal_wrap:
@@ -3704,9 +3657,8 @@ class App:
             self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
             return
         vis = max(0, h - 1)
-        self.notif_scroll = max(0, min(self.notif_scroll,
-                                       max(0, len(items) - vis)))
-        cw = w - 1 if len(items) > vis else w
+        self._scrollers["notif"].clamp(len(items), vis)
+        cw = content_width(w, len(items), vis)
         shown = items[self.notif_scroll:self.notif_scroll + vis]
         for i, (ts, status, message, name) in enumerate(shown):
             if name is None:
@@ -3789,10 +3741,7 @@ class App:
             if item is self.queue_sel:
                 vis = max(1, self._history_panels(
                     self._layout()["term"])[3][3] - 1)
-                if i < self.queue_scroll:
-                    self.queue_scroll = i
-                elif i >= self.queue_scroll + vis:
-                    self.queue_scroll = i - vis + 1
+                self._scrollers["queue"].reveal(i, vis)
                 return
 
     def _draw_queue(self, rect, ws, agent=None):
@@ -3808,9 +3757,8 @@ class App:
             self._safe_addstr(s, y + 1, x + 1, "(vide)", curses.A_DIM)
             return
         vis = max(0, h - 1)
-        self.queue_scroll = max(0, min(self.queue_scroll,
-                                       max(0, len(items) - vis)))
-        cw = w - 1 if len(items) > vis else w
+        self._scrollers["queue"].clamp(len(items), vis)
+        cw = content_width(w, len(items), vis)
         shown = items[self.queue_scroll:self.queue_scroll + vis]
         for i, (agent_id, rank, item) in enumerate(shown):
             label = item["label"]
@@ -4063,11 +4011,23 @@ class App:
                               orange | (curses.A_DIM
                                         if ch == SCROLL_TRACK else 0))
 
+    def _wheel_list(self, key, bstate):
+        """Molette sur la liste `key` : la fait défiler d'un pas vers le
+        haut (mouse4) ou le bas (mouse5). Vrai si l'événement en était
+        une."""
+        if self.mouse4(bstate):
+            self._scrollers[key].move(-SCROLL_STEP)
+            return True
+        if self.mouse5(bstate):
+            self._scrollers[key].move(SCROLL_STEP)
+            return True
+        return False
+
     def _bar_set(self, key, offset):
         """Place la liste `key` à `offset` éléments depuis le haut.
 
-        Le décalage vient de la barre : il est borné à la liste, et
-        chaque liste le range dans sa propre variable de défilement.
+        Le décalage vient de la barre : le Scroller de la liste le borne
+        et le convertit (le journal compte depuis son bas).
         """
         offset = max(0, int(offset))
         if key in ("ws", "ag"):
@@ -4075,17 +4035,9 @@ class App:
                      else [a["name"] for a in self._agents()])
             self._wheel_panel(key, self._layout()[key], len(names),
                               offset - getattr(self, key + "_view"))
-        elif key == "launch":
-            self.launch_scroll = offset
-        elif key == "notif":
-            self.notif_scroll = offset
-        elif key == "queue":
-            self.queue_scroll = offset
-        elif key == "journal":
-            # Le journal se défile depuis son bas : lignes cachées sous
-            # la fenêtre (le dessin ramène un excès à la limite).
-            _, _, _, total, visible, _ = self._bars["journal"]
-            self.journal_scroll = max(0, total - visible - offset)
+        elif key in self._scrollers:
+            _, _, _, total, visible, _ = self._bars[key]
+            self._scrollers[key].set_top(offset, total, visible)
 
     def _bar_at(self, mx, my):
         """Clé de la barre sous le point (mx, my), ou None."""
