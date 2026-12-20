@@ -3581,6 +3581,12 @@ class App:
                               texte[c0:c1], curses.A_REVERSE)
             self._safe_addstr(s, jy + 1 + i, jx + 1 + _columns(texte[:c1]),
                               texte[c1:])
+        # Barre de défilement dans la dernière colonne, laissée libre par
+        # le texte (jw - 2 colonnes à partir de jx + 1). La poignée est en
+        # haut sur les premières lignes du journal, en bas sur les
+        # dernières ; le décalage compté depuis le haut est `start`.
+        self._draw_scrollbar(jx + jw - 1, jy + 1, jh - 1, len(lines),
+                             jh - 1, start)
 
     def _follow_finished_sessions(self):
         """Affiche le journal d'un agent qui vient de se terminer.

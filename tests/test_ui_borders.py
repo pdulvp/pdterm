@@ -408,5 +408,62 @@ class TestBarresDansLesPanneaux(unittest.TestCase):
         self.assertEqual(self.app.queue_sel["label"], "T=5")
 
 
+class TestBarreDuJournal(unittest.TestCase):
+    def setUp(self):
+        from pdterm.session import launch_log_dir
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.dir = tempfile.mkdtemp()
+        store = Store(os.path.join(self.dir, "config.json"))
+        store.add_workspace("ws1", self.dir)
+        store.add_agent("ws1", "a1", "true")
+        ws = store.get("ws1")
+        self.agent = ws["agents"][0]
+        d = launch_log_dir(ws["id"], self.agent["id"])
+        os.makedirs(d, exist_ok=True)
+        self.name = "20261216-130000-1.log"
+        with open(os.path.join(d, self.name), "w") as f:
+            f.write("".join("ligne %d\n" % i for i in range(80)))
+        self.app = App(None, store)
+        self.app.colors_n = 256
+        self.app.stdscr = Grille(24, 100)
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+        self.app.history_forced = ("ws1", "a1")
+        self.app.focus = "terminal"
+        self.app.launch_sel = (self.agent["id"], self.name)
+
+    def _colonne(self):
+        _, _, (jy, jx, jw, jh), _ = self.app._history_panels(
+            self.app._layout()["term"])
+        return "".join(self.app.stdscr.cellule(y, jx + jw - 1)
+                       for y in range(jy + 1, jy + jh))
+
+    def test_poignee_en_bas_sur_les_dernieres_lignes(self):
+        self.app._draw()
+        col = self._colonne()
+        self.assertTrue(col.endswith("▓"))
+        self.assertTrue(col.startswith("░"))
+
+    def test_poignee_en_haut_quand_on_remonte(self):
+        self.app.journal_scroll = 10 ** 6       # ramené à la limite
+        self.app._draw()
+        col = self._colonne()
+        self.assertTrue(col.startswith("▓"))
+        self.assertTrue(col.endswith("░"))
+
+    def test_pas_de_barre_pour_un_journal_court(self):
+        from pdterm.session import launch_log_dir
+        ws = self.app.store.get("ws1")
+        d = launch_log_dir(ws["id"], self.agent["id"])
+        court = "20261216-140000-1.log"
+        with open(os.path.join(d, court), "w") as f:
+            f.write("une\ndeux\n")
+        self.app.launch_sel = (self.agent["id"], court)
+        self.app._draw()
+        col = self._colonne()
+        self.assertNotIn("░", col)
+        self.assertNotIn("▓", col)
+
+
 if __name__ == "__main__":
     unittest.main()
