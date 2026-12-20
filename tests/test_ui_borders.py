@@ -20,7 +20,7 @@ curses.init_pair = lambda n, f, b: None
 curses.color_pair = lambda n: 0
 
 from pdterm.store import Store  # noqa: E402
-from pdterm.ui import App, _box_char  # noqa: E402
+from pdterm.ui import App, _box_char, _scrollbar_cells  # noqa: E402
 
 
 class Grille:
@@ -301,6 +301,111 @@ class TestCadreDesDialogues(unittest.TestCase):
         # Aucun appel win.border() : les commentaires peuvent le citer.
         self.assertIsNone(re.search(r"(?m)^\s*win\.border\(\)",
                                     inspect.getsource(ui)))
+
+
+class TestBarreDeDefilement(unittest.TestCase):
+    def test_pas_de_barre_si_tout_tient(self):
+        self.assertIsNone(_scrollbar_cells(10, 5, 10, 0))
+        self.assertIsNone(_scrollbar_cells(10, 10, 10, 0))
+        self.assertIsNone(_scrollbar_cells(0, 50, 10, 0))
+
+    def test_poignee_proportionnelle(self):
+        cells = _scrollbar_cells(10, 20, 10, 0)
+        self.assertEqual("".join(cells), "▓" * 5 + "░" * 5)
+
+    def test_poignee_suit_le_decalage(self):
+        haut = "".join(_scrollbar_cells(10, 20, 10, 0))
+        bas = "".join(_scrollbar_cells(10, 20, 10, 10))
+        self.assertTrue(haut.startswith("▓"))
+        self.assertTrue(bas.endswith("▓"))
+        self.assertTrue(bas.startswith("░"))
+
+    def test_poignee_au_moins_une_cellule_et_bornee(self):
+        cells = _scrollbar_cells(8, 1000, 4, 999999)
+        self.assertEqual(cells.count("▓"), 1)
+        self.assertEqual(cells[-1], "▓")
+        self.assertEqual(len(cells), 8)
+
+
+class TestBarresDansLesPanneaux(unittest.TestCase):
+    def setUp(self):
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.dir = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        for i in range(12):
+            self.store.add_agent("ws1", "a%d" % i, "true")
+        self.app = App(None, self.store)
+        self.app.colors_n = 256
+        self.app.stdscr = Grille(24, 120)
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a0"
+        self.ws = self.store.get("ws1")
+        self.a0 = self.ws["agents"][0]
+        self.app.history_forced = ("ws1", "a0")
+        self.app.focus = "terminal"
+
+    def _colonne(self, x, y0, y1):
+        return "".join(self.app.stdscr.cellule(y, x) for y in range(y0, y1))
+
+    def test_liste_des_agents_a_une_barre(self):
+        self.app._draw()
+        ay, ax, aw, ah = self.app._layout()["ag"]
+        col = self._colonne(ax + aw - 1, ay + 1, ay + ah - 1)
+        self.assertIn("▓", col)
+        self.assertIn("░", col)
+
+    def test_pas_de_barre_pour_une_liste_courte(self):
+        self.app._draw()
+        wy, wx, ww, wh = self.app._layout()["ws"]
+        col = self._colonne(wx + ww - 1, wy + 1, wy + wh)
+        self.assertNotIn("░", col)
+        self.assertNotIn("▓", col)
+
+    def test_notifications_et_file_ont_leur_barre(self):
+        for i in range(30):
+            self.app.notifications.add(self.a0["id"], "REPOS", "m%d" % i)
+        self.app.queue[self.a0["id"]] = [{"label": "T=%d" % i}
+                                         for i in range(30)]
+        self.app._draw()
+        _, nstr, logr, qstr = self.app._history_panels(
+            self.app._layout()["term"])
+        for (y, x, w, h) in (nstr, qstr):
+            col = self._colonne(x + w - 1, y + 1, y + h)
+            self.assertIn("▓", col)
+            self.assertIn("░", col)
+            self.assertTrue(col.startswith("▓"))
+
+    def test_molette_fait_defiler_notifications_et_file(self):
+        for i in range(30):
+            self.app.notifications.add(self.a0["id"], "REPOS", "m%d" % i)
+        self.app.queue[self.a0["id"]] = [{"label": "T=%d" % i}
+                                         for i in range(30)]
+        self.app._draw()
+        _, nstr, _, qstr = self.app._history_panels(
+            self.app._layout()["term"])
+        original = curses.getmouse
+        try:
+            for (y, x, w, h), nom in ((nstr, "notif_scroll"),
+                                      (qstr, "queue_scroll")):
+                curses.getmouse = lambda x=x, y=y: (
+                    0, x + 2, y + 2, 0, getattr(curses, "BUTTON5_PRESSED", 0x200000))
+                self.app._handle_mouse()
+                self.assertGreater(getattr(self.app, nom), 0, nom)
+        finally:
+            curses.getmouse = original
+        # Le contenu suit : plus de « T=0 » en tête de file.
+        self.app.stdscr.erase()
+        self.app._draw()
+        texte = "".join("".join(r) for r in self.app.stdscr.g)
+        self.assertNotIn("1. T=0 ", texte)
+
+    def test_clic_sur_la_file_tient_compte_du_defilement(self):
+        self.app.queue[self.a0["id"]] = [{"label": "T=%d" % i}
+                                         for i in range(30)]
+        self.app.queue_scroll = 5
+        self.app._click_queue(0)
+        self.assertEqual(self.app.queue_sel["label"], "T=5")
 
 
 if __name__ == "__main__":

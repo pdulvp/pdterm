@@ -351,6 +351,29 @@ _BOX_CHARS = {
 }
 
 
+# Barre de défilement : rail et poignée.
+SCROLL_TRACK = "\u2591"     # ░
+SCROLL_THUMB = "\u2593"     # ▓
+
+
+def _scrollbar_cells(height, total, visible, offset):
+    """Cellules d'une barre de défilement verticale, de haut en bas.
+
+    `height` : lignes de la barre ; `total` : éléments de la liste ;
+    `visible` : éléments affichés ; `offset` : index du premier affiché.
+    La poignée (▓) est proportionnelle à la part visible, au moins une
+    cellule ; le rail (░) l'entoure. None quand tout tient à l'écran :
+    pas de barre.
+    """
+    if height < 1 or visible < 1 or total <= visible:
+        return None
+    thumb = max(1, min(height, round(height * visible / total)))
+    span = total - visible
+    top = round((height - thumb) * max(0, min(offset, span)) / span)
+    return [SCROLL_THUMB if top <= i < top + thumb else SCROLL_TRACK
+            for i in range(height)]
+
+
 def _box_char(up, down, left, right, vertical=False):
     """Caract\u00e8re double trait d'une cellule de filet.
 
@@ -551,6 +574,10 @@ class App:
         # lignes à défilement nul).
         self.launch_scroll = 0
         self.journal_scroll = 0
+        # Premier élément affiché des panneaux notifications et file
+        # d'attente (vue historique), depuis le haut de leur liste.
+        self.notif_scroll = 0
+        self.queue_scroll = 0
         # Repli des lignes du journal à la largeur du panneau ([w]) :
         # inactif par défaut, les lignes trop longues sont tronquées.
         self.journal_wrap = False
@@ -1900,9 +1927,19 @@ class App:
             return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
+            if self.mouse4(bstate):
+                self.notif_scroll = max(0, self.notif_scroll - SCROLL_STEP)
+            elif self.mouse5(bstate):
+                self.notif_scroll += SCROLL_STEP
             return
         qy, qx, qw, qh = qstr
         if qx <= mx < qx + qw and qy <= my < qy + qh:
+            if self.mouse4(bstate):
+                self.queue_scroll = max(0, self.queue_scroll - SCROLL_STEP)
+                return
+            if self.mouse5(bstate):
+                self.queue_scroll += SCROLL_STEP
+                return
             if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
                 self._click_queue(my - qy - 1)
             return
@@ -3168,6 +3205,9 @@ class App:
         # dessus, ▀ en dessous), d'où un surlignage sur trois lignes.
         rows_avail = h - 2 if bottom_buttons else h - 1
         n_vis = self._panel_items_visible(rows_avail)
+        # Liste plus longue que la fenêtre : la dernière colonne porte la
+        # barre de défilement, le contenu s'arrête avant.
+        cw = w - 1 if len(items) > n_vis else w
         shown = items[view:view + n_vis]
         highlighted = []
         for i, name in enumerate(shown):
@@ -3181,7 +3221,7 @@ class App:
             sign = marker(name) if marker else ""
             if sign:
                 # Le nom est tronqué au besoin : le signe reste visible.
-                room = w - len(sign) - 1
+                room = cw - len(sign) - 1
                 if len(line) > room:
                     line = line[:room - 1] + "\u2026"
                 line += " " + sign
@@ -3189,9 +3229,9 @@ class App:
             head = len(line)
             if extra:
                 line += " " + extra
-                if len(line) > w:
-                    line = line[:w - 1] + "\u2026"
-            line = line[:w].ljust(w)
+                if len(line) > cw:
+                    line = line[:cw - 1] + "\u2026"
+            line = line[:cw].ljust(cw)
             row = y + 2 + 2 * i
             if idx == cursor and focused:
                 self._safe_addstr(s, row, x, line, self._ui_attr(True))
@@ -3209,7 +3249,10 @@ class App:
             below = k < len(shown) and highlighted[k]
             ch = _separator_char(above, below)
             if ch != " ":
-                self._safe_addstr(s, y + 1 + 2 * k, x, ch * w, orange)
+                self._safe_addstr(s, y + 1 + 2 * k, x, ch * cw, orange)
+        if cw < w:
+            self._draw_scrollbar(x + w - 1, y + 1, rows_avail, len(items),
+                                 n_vis, view)
         # Boutons d'action sur la dernière ligne du panneau : le bouton
         # seul est orange, l'espace qui suit reste noir.
         if bottom_buttons and h >= 2:
@@ -3425,6 +3468,9 @@ class App:
         vis = max(0, lh - 1)
         self.launch_scroll = max(0, min(self.launch_scroll,
                                         max(0, len(launches) - vis)))
+        # Barre de défilement dans la dernière colonne du panneau, si la
+        # liste déborde : le contenu s'arrête avant.
+        cw = lw - 1 if len(launches) > vis else lw
         # Panneau du haut gauche : les derniers lancements.
         orange = self._ui_orange_attr()
         self._title_row(ly, lx, lx + lw, " LANCEMENTS ", orange)
@@ -3455,8 +3501,8 @@ class App:
                 tag, tag_attr = "KO", self._attr(1, None, vt.BOLD)
             # Le préfixe est borné pour que l'étiquette tombe exactement
             # en fin de ligne : la coloration couvre alors tout le tag.
-            prefix = (" %s %s " % (mark, label))[:max(0, lw - len(tag))]
-            plain = prefix.ljust(max(0, lw - len(tag)))
+            prefix = (" %s %s " % (mark, label))[:max(0, cw - len(tag))]
+            plain = prefix.ljust(max(0, cw - len(tag)))
             x_tag = lx + len(plain)
             if (agent_id, name) == self.launch_sel:
                 # Sélectionné : surlignage orange de l'interface, sans
@@ -3466,6 +3512,9 @@ class App:
             else:
                 self._safe_addstr(s, ly + 1 + i, lx, plain)
                 self._safe_addstr(s, ly + 1 + i, x_tag, tag, tag_attr)
+        if cw < lw:
+            self._draw_scrollbar(lx + lw - 1, ly + 1, vis, len(launches),
+                                 vis, self.launch_scroll)
         # Panneau du haut droit : les notifications.
         self._draw_notifications(nstr, agent)
         # À sa droite : la file d'attente.
@@ -3612,7 +3661,12 @@ class App:
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
             return
-        for i, (ts, status, message, name) in enumerate(items[:h - 1]):
+        vis = max(0, h - 1)
+        self.notif_scroll = max(0, min(self.notif_scroll,
+                                       max(0, len(items) - vis)))
+        cw = w - 1 if len(items) > vis else w
+        shown = items[self.notif_scroll:self.notif_scroll + vis]
+        for i, (ts, status, message, name) in enumerate(shown):
             if name is None:
                 line = " %s %-10s %s" % (
                     time.strftime("%H:%M:%S", time.localtime(ts)), status,
@@ -3621,7 +3675,10 @@ class App:
                 line = " %s %-10s %-12s %s" % (
                     time.strftime("%H:%M:%S", time.localtime(ts)), status,
                     name, message)
-            self._safe_addstr(s, y + 1 + i, x, line[:w])
+            self._safe_addstr(s, y + 1 + i, x, line[:cw])
+        if cw < w:
+            self._draw_scrollbar(x + w - 1, y + 1, vis, len(items), vis,
+                                 self.notif_scroll)
 
     def _click_queue(self, row):
         """Clic sur la ligne `row` de la file : sélectionne ce lancement
@@ -3631,6 +3688,7 @@ class App:
             return
         agent = self._scheduled_agent() if self.selected_agent else None
         items = self._queue_items(ws, agent)
+        row += self.queue_scroll
         if 0 <= row < len(items):
             self.queue_sel = items[row][2]
             self.focus = "terminal"
@@ -3670,11 +3728,30 @@ class App:
             for agent_id, queued in list(self.queue.items()):
                 if not queued:
                     del self.queue[agent_id]
+            self._queue_reveal()
             return True
         j = i - 1 if ch == curses.KEY_PPAGE else i + 1
         if 0 <= j < len(items):
             items[i], items[j] = items[j], items[i]
+        self._queue_reveal()
         return True
+
+    def _queue_reveal(self):
+        """Fait défiler la file pour que le lancement sélectionné reste
+        à l'écran après un déplacement ou une suppression."""
+        ws = self._ws()
+        if ws is None or self.queue_sel is None:
+            return
+        agent = self._scheduled_agent() if self.selected_agent else None
+        for i, (_, _, item) in enumerate(self._queue_items(ws, agent)):
+            if item is self.queue_sel:
+                vis = max(1, self._history_panels(
+                    self._layout()["term"])[3][3] - 1)
+                if i < self.queue_scroll:
+                    self.queue_scroll = i
+                elif i >= self.queue_scroll + vis:
+                    self.queue_scroll = i - vis + 1
+                return
 
     def _draw_queue(self, rect, ws, agent=None):
         """Panneau de la file d'attente : lancements prévus après celui
@@ -3688,16 +3765,24 @@ class App:
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(vide)", curses.A_DIM)
             return
-        for i, (agent_id, rank, item) in enumerate(items[:h - 1]):
+        vis = max(0, h - 1)
+        self.queue_scroll = max(0, min(self.queue_scroll,
+                                       max(0, len(items) - vis)))
+        cw = w - 1 if len(items) > vis else w
+        shown = items[self.queue_scroll:self.queue_scroll + vis]
+        for i, (agent_id, rank, item) in enumerate(shown):
             label = item["label"]
             if agent is None:
                 label = "%s  %s" % (self._agent_name(agent_id), label)
             line = " %d. %s" % (rank + 1, label)
             if item is self.queue_sel:
-                self._safe_addstr(s, y + 1 + i, x, line[:w].ljust(w),
+                self._safe_addstr(s, y + 1 + i, x, line[:cw].ljust(cw),
                                   self._ui_attr())
             else:
-                self._safe_addstr(s, y + 1 + i, x, line[:w])
+                self._safe_addstr(s, y + 1 + i, x, line[:cw])
+        if cw < w:
+            self._draw_scrollbar(x + w - 1, y + 1, vis, len(items), vis,
+                                 self.queue_scroll)
 
     def _ws_notifications(self, ws):
         """Notifications de tous les agents de l'espace, les plus
@@ -3917,6 +4002,18 @@ class App:
         shown = text[:max(0, end - x - 1)]
         self._safe_addstr(self.stdscr, y, x + 1, shown, attr)
         self._rule_h(y, x + 1 + _columns(shown), end)
+
+    def _draw_scrollbar(self, x, y, height, total, visible, offset):
+        """Barre de défilement ░▓ dans la colonne x, de la ligne y sur
+        `height` lignes ; rien si la liste tient en entier."""
+        cells = _scrollbar_cells(height, total, visible, offset)
+        if cells is None:
+            return
+        orange = self._ui_orange_attr()
+        for i, ch in enumerate(cells):
+            self._safe_addstr(self.stdscr, y + i, x, ch,
+                              orange | (curses.A_DIM
+                                        if ch == SCROLL_TRACK else 0))
 
     def _dialog_border(self, win):
         """Cadre en double trait d'une boîte de dialogue : ╔═╗ ║ ╚═╝.

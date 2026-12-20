@@ -75,6 +75,10 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
 Les sections sont séparées par des filets en double trait. Les coins et
 les jonctions (╦ ╩ ╠ ╣ ╬) sont choisis d'après les filets voisins.
 
+Quand une liste déborde de son panneau (espaces, agents, lancements,
+notifications, file d'attente), une barre de défilement `░▓` occupe
+sa dernière colonne ; la molette fait défiler chaque panneau.
+
 Un clic droit sur un agent, ou un agent arrêté, remplace le terminal
 par la vue historique : lancements, notifications et file d'attente
 côte à côte, séparés par des filets verticaux, au-dessus du journal.
