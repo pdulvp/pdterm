@@ -1,0 +1,260 @@
+"""Filets en double trait : séparateurs verticaux et jonctions.
+
+Les sections de l'écran sont bordées de ═ et ║ ; chaque point de
+rencontre prend le caractère de jonction qui convient (╦ ╩ ╠ ╣ ╬ et les
+coins), déduit des filets voisins. La vue historique sépare ses trois
+panneaux du haut — lancements, notifications, file d'attente — par un
+filet vertical qui se raccorde au titre du journal.
+"""
+
+import curses
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+os.environ.setdefault("XDG_STATE_HOME", tempfile.mkdtemp())
+
+curses.init_pair = lambda n, f, b: None
+curses.color_pair = lambda n: 0
+
+from pdterm.store import Store  # noqa: E402
+from pdterm.ui import App, _box_char  # noqa: E402
+
+
+class Grille:
+    """Écran factice qui garde une cellule par caractère affiché."""
+
+    def __init__(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.erase()
+
+    def erase(self):
+        self.g = [[" "] * self.cols for _ in range(self.rows)]
+
+    def getmaxyx(self):
+        return (self.rows, self.cols)
+
+    def addstr(self, y, x, text, attr=0):
+        for i, ch in enumerate(str(text)):
+            if 0 <= y < self.rows and 0 <= x + i < self.cols:
+                self.g[y][x + i] = ch
+
+    def refresh(self):
+        pass
+
+    def ligne(self, y):
+        return "".join(self.g[y])
+
+    def cellule(self, y, x):
+        return self.g[y][x]
+
+
+class TestCaractereDeFilet(unittest.TestCase):
+    def test_filets_droits(self):
+        self.assertEqual(_box_char(False, False, True, True), "═")
+        self.assertEqual(_box_char(True, True, False, False), "║")
+
+    def test_coins(self):
+        self.assertEqual(_box_char(False, True, False, True), "╔")
+        self.assertEqual(_box_char(False, True, True, False), "╗")
+        self.assertEqual(_box_char(True, False, False, True), "╚")
+        self.assertEqual(_box_char(True, False, True, False), "╝")
+
+    def test_jonctions_en_t_et_croisement(self):
+        self.assertEqual(_box_char(True, True, False, True), "╠")
+        self.assertEqual(_box_char(True, True, True, False), "╣")
+        self.assertEqual(_box_char(False, True, True, True), "╦")
+        self.assertEqual(_box_char(True, False, True, True), "╩")
+        self.assertEqual(_box_char(True, True, True, True), "╬")
+
+    def test_bout_isole(self):
+        # Sans voisin : ║ pour un filet vertical, ═ sinon.
+        self.assertEqual(_box_char(False, False, False, False,
+                                   vertical=True), "║")
+        self.assertEqual(_box_char(False, False, False, False), "═")
+
+
+class TestFiletsDeLEcran(unittest.TestCase):
+    ROWS, COLS = 30, 120
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        self.store.add_agent("ws1", "a1", "true")
+        self.app = App(None, self.store)
+        self.app.colors_n = 256
+        self.app.stdscr = Grille(self.ROWS, self.COLS)
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+        self.app.history_forced = ("ws1", "a1")
+        self.app.focus = "terminal"
+        self.app._draw()
+        self.scr = self.app.stdscr
+        self.lay = self.app._layout()
+
+    def _panneaux(self):
+        return self.app._history_panels(self.lay["term"])
+
+    def test_aucun_filet_simple_ne_reste(self):
+        texte = "".join(self.scr.ligne(y) for y in range(self.ROWS))
+        for ch in "─│┌┐└┘├┤┬┴┼":
+            self.assertNotIn(ch, texte)
+
+    def test_les_panneaux_du_haut_ne_se_chevauchent_pas(self):
+        (ly, lx, lw, lh), (ny, nx, nw, nh), (jy, jx, jw, jh), \
+            (qy, qx, qw, qh) = self._panneaux()
+        # Une colonne de filet entre deux panneaux voisins.
+        self.assertEqual(nx, lx + lw + 1)
+        self.assertEqual(qx, nx + nw + 1)
+        # Et le tout remplit exactement la largeur de la zone.
+        self.assertEqual(qx + qw, lx + jw)
+
+    def test_filets_verticaux_entre_lancements_notifications_file(self):
+        (ly, lx, lw, lh), (_, nx, nw, _), (jy, _, _, _), (_, qx, _, _) = \
+            self._panneaux()
+        for sep_x in (nx - 1, qx - 1):
+            for y in range(ly + 1, jy):
+                self.assertEqual(self.scr.cellule(y, sep_x), "║",
+                                 "ligne %d, colonne %d" % (y, sep_x))
+
+    def test_jonctions_du_haut_et_du_bas(self):
+        (ly, _, _, _), (_, nx, _, _), (jy, _, _, _), (_, qx, _, _) = \
+            self._panneaux()
+        for sep_x in (nx - 1, qx - 1):
+            self.assertEqual(self.scr.cellule(ly, sep_x), "╦")
+            self.assertEqual(self.scr.cellule(jy, sep_x), "╩")
+
+    def test_les_titres_sont_dans_leur_panneau(self):
+        (ly, lx, _, _), (_, nx, _, _), (jy, jx, _, _), (_, qx, _, _) = \
+            self._panneaux()
+        haut = self.scr.ligne(ly)
+        self.assertGreater(haut.index("LANCEMENTS"), lx)
+        self.assertGreater(haut.index("NOTIFICATIONS"), nx)
+        self.assertGreater(haut.index("FILE D'ATTENTE"), qx)
+        self.assertIn("JOURNAL", self.scr.ligne(jy))
+        # Chaque titre est précédé d'un filet : ═ TITRE ═══.
+        self.assertEqual(self.scr.cellule(ly, lx), "═")
+        self.assertEqual(self.scr.cellule(ly, nx), "═")
+        self.assertEqual(self.scr.cellule(ly, qx), "═")
+        self.assertEqual(self.scr.cellule(jy, jx), "═")
+
+    def test_separateur_entre_la_colonne_de_gauche_et_le_terminal(self):
+        sep_x, bottom = self.lay["sep"]
+        ty, tx, _, _ = self.lay["term"]
+        self.assertEqual(tx, sep_x + 1)
+        # ╦ sur la ligne du haut : les titres des deux côtés le touchent.
+        self.assertEqual(self.scr.cellule(0, sep_x), "╦")
+        # ╣ sous les titres des panneaux de gauche : le terminal n'a
+        # pas de filet à cette hauteur.
+        ay = self.lay["ag"][0]
+        self.assertEqual(self.scr.cellule(ay, sep_x), "╣")
+        sy = self.lay["sched"][0]
+        self.assertEqual(self.scr.cellule(sy, sep_x), "╣")
+        # ╠ sur la ligne du journal, qui n'a pas de filet à gauche.
+        jy = self._panneaux()[2][0]
+        self.assertEqual(self.scr.cellule(jy, sep_x), "╠")
+        # ║ partout ailleurs, jusqu'à la barre d'état exclue.
+        speciales = {0, ay, sy, jy}
+        for y in range(bottom):
+            if y not in speciales:
+                self.assertEqual(self.scr.cellule(y, sep_x), "║",
+                                 "ligne %d" % y)
+        # La barre d'état n'est pas bordée.
+        self.assertNotIn(self.scr.cellule(self.ROWS - 1, sep_x),
+                         "║╠╣╦╩╬")
+
+    def test_croisement_et_coins_sur_un_cas_construit(self):
+        # Deux filets horizontaux de part et d'autre d'un filet vertical
+        # qui les traverse : ╬ au croisement, ╠ et ╣ quand un seul côté
+        # a un filet, ╔ ╗ ╚ ╝ aux angles d'un cadre.
+        app = self.app
+        app.stdscr = Grille(10, 20)
+        app._rules_h = set()
+        app._rules_v = set()
+        app._rule_h(2, 0, 10)
+        app._rule_h(2, 11, 20)
+        app._rule_v(10, 0, 10)
+        app._rule_h(5, 11, 20)         # filet à droite seulement
+        app._rule_h(7, 0, 10)          # filet à gauche seulement
+        app._draw_rules()
+        scr = app.stdscr
+        self.assertEqual(scr.cellule(2, 10), "╬")
+        self.assertEqual(scr.cellule(5, 10), "╠")
+        self.assertEqual(scr.cellule(7, 10), "╣")
+        self.assertEqual(scr.cellule(0, 10), "║")
+        self.assertEqual(scr.cellule(9, 10), "║")
+        # Cadre : les quatre angles.
+        app.stdscr = Grille(10, 20)
+        app._rules_h = set()
+        app._rules_v = set()
+        app._rule_h(1, 3, 9)
+        app._rule_h(6, 3, 9)
+        app._rule_v(3, 2, 6)
+        app._rule_v(8, 2, 6)
+        app._draw_rules()
+        scr = app.stdscr
+        self.assertEqual(scr.ligne(1)[3:9], "╔════╗")
+        self.assertEqual(scr.ligne(6)[3:9], "╚════╝")
+        self.assertEqual([scr.cellule(1, 3), scr.cellule(1, 8)],
+                         ["╔", "╗"])
+        self.assertEqual([scr.cellule(6, 3), scr.cellule(6, 8)],
+                         ["╚", "╝"])
+
+
+class TestFiletsDuTerminal(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp()
+        self.store = Store(os.path.join(self.dir, "config.json"))
+        self.store.add_workspace("ws1", self.dir)
+        self.store.add_agent("ws1", "a1", "sleep 30")
+        self.app = App(None, self.store)
+        self.app.colors_n = 256
+        self.app.stdscr = Grille(24, 100)
+        self.app._select_ws("ws1")
+        self.app.selected_agent = "a1"
+        ws = self.store.get("ws1")
+        self.app._spawn_session(ws, ws["agents"][0])
+        self.sess = self.app.sessions[("ws1", "a1")]
+
+    def tearDown(self):
+        self.sess.kill()
+
+    def test_titre_terminal_raccorde_au_separateur(self):
+        self.app._draw()
+        scr = self.app.stdscr
+        sep_x = self.app._layout()["sep"][0]
+        ligne = scr.ligne(0)
+        self.assertEqual(ligne[sep_x], "╦")
+        # ═ TERMINAL ═══…═[Copier] : filet d'attaque, titre, filet.
+        self.assertEqual(ligne[sep_x + 1], "═")
+        self.assertIn(" TERMINAL ", ligne)
+        self.assertTrue(ligne.rstrip().endswith("[Copier]"))
+        self.assertEqual(ligne[ligne.index("[Copier]") - 1], "═")
+
+    def test_le_filet_vertical_traverse_toute_la_hauteur(self):
+        self.app._draw()
+        scr = self.app.stdscr
+        sep_x, bottom = self.app._layout()["sep"]
+        for y in range(bottom):
+            self.assertIn(scr.cellule(y, sep_x), "║╠╣╦╬", "ligne %d" % y)
+
+    def test_le_bouton_new_laisse_un_filet_avant_le_separateur(self):
+        self.app._draw()
+        scr = self.app.stdscr
+        sep_x = self.app._layout()["sep"][0]
+        ligne = scr.ligne(0)
+        self.assertEqual(ligne[sep_x - 1], "═")
+        self.assertEqual(ligne[sep_x - 6:sep_x - 1], "[New]")
+        # Le bouton cliquable est celui qui est dessiné.
+        (y, x0, x1, action), *_ = [b for b in self.app._panel_buttons
+                                   if b[3] == "add_ws"]
+        self.assertEqual((y, x0, x1), (0, sep_x - 6, sep_x - 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

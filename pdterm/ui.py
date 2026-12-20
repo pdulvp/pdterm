@@ -5,6 +5,10 @@ agents au milieu et la planification en bas ; tout le reste de l'écran
 rend le terminal de l'agent affiché ; une barre d'état occupe la
 dernière ligne avec les actions et un bouton « Quitter » cliquable.
 
+Les sections sont séparées par des filets en double trait (═ ║). Chaque
+ligne de titre s'écrit ═ TITRE ═══, et les coins et jonctions (╦ ╩ ╠ ╣ ╬)
+se déduisent des filets voisins : voir _draw_rules.
+
 Ctrl+C et Ctrl+Z ne quittent jamais l'application (mode raw) : ils sont
 transmis au PTY uniquement quand le terminal a le focus. La souris gère
 la molette (historique ou application), la sélection et le collage.
@@ -324,6 +328,43 @@ def _separator_char(above, below):
     return " "
 
 
+# Filets en double trait : caract\u00e8re d'une cellule selon les filets qui
+# la touchent, dans l'ordre (haut, bas, gauche, droite). Les coins et les
+# jonctions s'en d\u00e9duisent : \u2554 \u2557 \u255a \u255d pour un angle, \u2560 \u2563 \u2566 \u2569 pour un T,
+# \u256c pour un croisement.
+_BOX_CHARS = {
+    (False, False, True, False): "\u2550",
+    (False, False, False, True): "\u2550",
+    (False, False, True, True): "\u2550",
+    (True, False, False, False): "\u2551",
+    (False, True, False, False): "\u2551",
+    (True, True, False, False): "\u2551",
+    (False, True, False, True): "\u2554",
+    (False, True, True, False): "\u2557",
+    (True, False, False, True): "\u255a",
+    (True, False, True, False): "\u255d",
+    (True, True, False, True): "\u2560",
+    (True, True, True, False): "\u2563",
+    (False, True, True, True): "\u2566",
+    (True, False, True, True): "\u2569",
+    (True, True, True, True): "\u256c",
+}
+
+
+def _box_char(up, down, left, right, vertical=False):
+    """Caract\u00e8re double trait d'une cellule de filet.
+
+    `up`, `down`, `left`, `right` : le voisin correspondant porte un
+    filet qui rejoint cette cellule. Sans aucun voisin, la cellule est
+    un bout de filet isol\u00e9 : \u2551 si elle appartient \u00e0 un filet vertical
+    (`vertical`), \u2550 sinon.
+    """
+    key = (bool(up), bool(down), bool(left), bool(right))
+    if key in _BOX_CHARS:
+        return _BOX_CHARS[key]
+    return "\u2551" if vertical else "\u2550"
+
+
 def _parse_args_spec(text):
     """Analyse la définition des arguments d'un agent.
 
@@ -490,6 +531,11 @@ class App:
         self._view_start = 0
         self._view_total = 0
         self._buttons = []          # (x0, x1, action) de la barre d'état
+        # Filets en double trait de l'image en cours : cellules (y, x)
+        # horizontales et verticales, enregistrées pendant le dessin
+        # puis tracées d'un coup (voir _draw_rules).
+        self._rules_h = set()
+        self._rules_v = set()
         self._panel_buttons = []    # (y, x0, x1, action) des panneaux
         self._term_button = None    # (x0, x1) du bouton copier du terminal
         self._panel_consumed = False
@@ -3009,6 +3055,8 @@ class App:
         lay = self._layout()
         self._buttons = []
         self._panel_buttons = []
+        self._rules_h = set()
+        self._rules_v = set()
         self._tick_popup()
         self._update_unread()
         ws_names = self.store.names()
@@ -3037,6 +3085,7 @@ class App:
             self._draw_schedule(lay["sched"])
         self._draw_terminal(lay["term"])
         self._draw_separator(lay)
+        self._draw_rules()
         self._draw_status(lay)
         self._draw_popup(lay)
         s.refresh()
@@ -3099,20 +3148,19 @@ class App:
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
-        # Titre, filet, puis bouton « [New] » collé au bord droit.
+        # Titre, filet, puis bouton « [New] » : un filet le sépare du
+        # bord droit pour rejoindre le séparateur vertical.
         btn = "[New]" if plus_action else ""
-        self._safe_addstr(s, y, x, " %s " % title.upper(),
-                          self._ui_orange_attr(bold=focused))
-        bx = x + w - len(btn) if btn else 0
+        head = " %s " % title.upper()
+        attr = self._ui_orange_attr(bold=focused)
         if btn:
-            rule_start = x + len(title) + 3
-            rule_len = max(0, bx - 1 - rule_start)
-            self._safe_addstr(s, y, rule_start, "─" * rule_len, orange)
+            bx = x + w - len(btn) - 1
+            self._title_row(y, x, bx, head, attr)
+            self._rule_h(y, bx + len(btn), x + w)
             self._safe_addstr(s, y, bx, btn, self._ui_attr())
             self._panel_buttons.append((y, bx, bx + len(btn), plus_action))
         else:
-            self._safe_addstr(s, y, x + len(title) + 3,
-                              "─" * (w - len(title) - 3), orange)
+            self._title_row(y, x, x + w, head, attr)
         # Lignes d'éléments : la dernière rangée du panneau reste
         # réservée aux boutons d'action quand il y en a. Chaque élément
         # est précédé d'une ligne d'intercalaire, et le dernier suivi
@@ -3181,13 +3229,10 @@ class App:
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
-        title = " PLANIFICATION "
-        self._safe_addstr(s, y, x, title, orange)
-        self._safe_addstr(s, y, x + len(title),
-                          "─" * (w - len(title)), orange)
+        self._title_row(y, x, x + w, " PLANIFICATION ", orange)
         agent = self._scheduled_agent() if self.selected_agent else None
         if agent is None:
-            self._safe_addstr(s, y + 1, x, " (aucun agent sélectionné)",
+            self._safe_addstr(s, y + 1, x, " (aucun agent sélectionné)"[:w],
                               curses.A_DIM)
         else:
             sched = agent.get("schedule")
@@ -3242,13 +3287,11 @@ class App:
         # Titre de fenêtre de l'agent, dans la place laissée au bouton.
         wtitle = self._agent_title(self.selected_agent) \
             if self.selected_agent else ""
-        room = bx - tx - len(title) - 4
+        room = bx - tx - len(title) - 5
         if wtitle and room >= 4:
             title += "· %s " % (wtitle if len(wtitle) <= room
                                 else wtitle[:room - 1] + "…")
-        self._safe_addstr(s, ty, tx, title, orange)
-        self._safe_addstr(s, ty, tx + len(title),
-                          "─" * max(0, bx - tx - len(title)), orange)
+        self._title_row(ty, tx, bx, title, orange)
         self._safe_addstr(s, ty, bx, btn,
                           self._ui_attr() | (0 if self.selection
                                              else curses.A_DIM))
@@ -3329,15 +3372,16 @@ class App:
 
     def _history_panels(self, rect):
         """Quatre panneaux : en haut lancements, notifications et file
-        d'attente côte à côte ; journal en bas sur toute la largeur.
+        d'attente côte à côte, séparés par une colonne de filet
+        vertical ; journal en bas sur toute la largeur.
         Renvoie (lancements, notifications, journal, file)."""
         (ly, lx, lw, lh), logr = self._history_rects(rect)
         wl = lw * 2 // 5
-        wn = (lw - wl) // 2
+        wn = (lw - wl - 2) // 2
         return ((ly, lx, wl, lh),
-                (ly, lx + wl, wn, lh),
+                (ly, lx + wl + 1, wn, lh),
                 logr,
-                (ly, lx + wl + wn, lw - wl - wn, lh))
+                (ly, lx + wl + wn + 2, lw - wl - wn - 2, lh))
 
     def _draw_history(self, rect):
         """Vue d'un agent arrêté, ou de l'espace sans agent sélectionné.
@@ -3383,10 +3427,13 @@ class App:
                                         max(0, len(launches) - vis)))
         # Panneau du haut gauche : les derniers lancements.
         orange = self._ui_orange_attr()
-        title = " LANCEMENTS "
-        self._safe_addstr(s, ly, lx, title, orange)
-        self._safe_addstr(s, ly, lx + len(title),
-                          "─" * max(0, lw - len(title)), orange)
+        self._title_row(ly, lx, lx + lw, " LANCEMENTS ", orange)
+        # Filets verticaux entre les trois panneaux du haut : ils vont
+        # du titre au titre du journal, et se raccordent aux deux
+        # filets horizontaux par ╦ en haut et ╩ en bas.
+        for sep_x in (nstr[1] - 1, qstr[1] - 1):
+            self._rule_h(ly, sep_x, sep_x + 1)
+            self._rule_v(sep_x, ly + 1, logr[0])
         if not launches:
             self._safe_addstr(s, ly + 1, lx + 1,
                               "(aucun lancement enregistré)", curses.A_DIM)
@@ -3460,10 +3507,7 @@ class App:
             label += " (−%d lignes)" % self.journal_scroll
         if self.journal_wrap:
             label += " (repli)"
-        head = " JOURNAL %s " % label
-        self._safe_addstr(s, jy, jx, head[:jw], orange)
-        self._safe_addstr(s, jy, jx + len(head), "─" * max(0, jw - len(head)),
-                          orange)
+        self._title_row(jy, jx, jx + jw, " JOURNAL %s " % label, orange)
         end = len(lines) - self.journal_scroll
         start = max(0, end - (jh - 1))
         # État du journal pour la souris : la sélection se repère par
@@ -3556,10 +3600,7 @@ class App:
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
-        title = " NOTIFICATIONS "
-        self._safe_addstr(s, y, x, title, orange)
-        self._safe_addstr(s, y, x + len(title),
-                          "─" * max(0, w - len(title)), orange)
+        self._title_row(y, x, x + w, " NOTIFICATIONS ", orange)
         # La notification cite l'identifiant stable de l'agent : un
         # renommage ne la perd pas.
         if agent is not None:
@@ -3641,10 +3682,7 @@ class App:
         s = self.stdscr
         y, x, w, h = rect
         orange = self._ui_orange_attr()
-        title = " FILE D'ATTENTE "
-        self._safe_addstr(s, y, x, title, orange)
-        self._safe_addstr(s, y, x + len(title),
-                          "─" * max(0, w - len(title)), orange)
+        self._title_row(y, x, x + w, " FILE D'ATTENTE ", orange)
         self._queue_position()      # oublie une sélection disparue
         items = self._queue_items(ws, agent)
         if not items:
@@ -3759,7 +3797,7 @@ class App:
             title = " NOTIFICATION "
             self._safe_addstr(s, y, x, title, orange)
             self._safe_addstr(s, y, x + len(title),
-                              "─" * (w - len(title)), orange)
+                              "═" * (w - len(title)), orange)
             self._safe_addstr(s, y + 1, x, l1[:w].ljust(w))
             self._safe_addstr(s, y + 2, x, (" %s" % message)[:w].ljust(w))
         # Popup d'information générique : au-dessus d'une éventuelle
@@ -3773,7 +3811,7 @@ class App:
             title = " PRESSE-PAPIERS "
             self._safe_addstr(s, y, x, title, orange)
             self._safe_addstr(s, y, x + len(title),
-                              "─" * (w - len(title)), orange)
+                              "═" * (w - len(title)), orange)
             self._safe_addstr(s, y + 1, x, (" %s" % message)[:w].ljust(w))
 
     def _norm_selection(self):
@@ -3851,9 +3889,63 @@ class App:
         if sep is None:
             return
         x, bottom = sep
+        self._rule_v(x, 0, bottom)
+
+    # -- filets en double trait -------------------------------------------------------
+
+    def _rule_h(self, y, x0, x1):
+        """Enregistre un filet horizontal : cellules x0 … x1 − 1 de la
+        rangée y. Il est tracé par _draw_rules."""
+        for x in range(max(0, x0), x1):
+            self._rules_h.add((y, x))
+
+    def _rule_v(self, x, y0, y1):
+        """Enregistre un filet vertical : cellules y0 … y1 − 1 de la
+        colonne x. Il est tracé par _draw_rules."""
+        for y in range(max(0, y0), y1):
+            self._rules_v.add((y, x))
+
+    def _title_row(self, y, x, end, text, attr):
+        """Ligne de titre d'une section, de la colonne x à `end` (exclue).
+
+        Un filet précède le titre et un autre le suit jusqu'au bout :
+        ═ TITRE ═══════. Les filets passent par _rule_h, si bien qu'un
+        séparateur vertical qui les touche s'y raccorde par le bon
+        caractère de jonction. Le titre est rogné s'il déborde.
+        """
+        self._rule_h(y, x, x + 1)
+        shown = text[:max(0, end - x - 1)]
+        self._safe_addstr(self.stdscr, y, x + 1, shown, attr)
+        self._rule_h(y, x + 1 + _columns(shown), end)
+
+    def _draw_rules(self):
+        """Trace tous les filets enregistrés, en double trait.
+
+        Le caractère de chaque cellule se déduit de ses voisins : ═ et ║
+        pour un filet droit, ╔ ╗ ╚ ╝ pour un coin, ╠ ╣ ╦ ╩ pour une
+        jonction en T et ╬ pour un croisement. Les cellules d'une même
+        rangée qui se suivent sont écrites d'un seul appel.
+        """
+        hs, vs = self._rules_h, self._rules_v
+        rows = {}
+        for y, x in hs | vs:
+            rows.setdefault(y, {})[x] = _box_char(
+                (y - 1, x) in vs, (y + 1, x) in vs,
+                (y, x - 1) in hs, (y, x + 1) in hs,
+                vertical=(y, x) in vs and (y, x) not in hs)
         attr = self._ui_orange_attr()
-        for y in range(bottom):
-            self._safe_addstr(self.stdscr, y, x, "│", attr)
+        for y, cells in rows.items():
+            run_x, run = None, []
+            for x in sorted(cells):
+                if run and x == run_x + len(run):
+                    run.append(cells[x])
+                    continue
+                if run:
+                    self._safe_addstr(self.stdscr, y, run_x, "".join(run),
+                                      attr)
+                run_x, run = x, [cells[x]]
+            if run:
+                self._safe_addstr(self.stdscr, y, run_x, "".join(run), attr)
 
     def _draw_status(self, lay):
         s = self.stdscr

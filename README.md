@@ -60,15 +60,30 @@ requis). `./build.sh` sert aussi de commande de build de `prel`.
 ## Interface
 
 ```
-┌──────────────┬────────────────────────────────────────┐
-│ Espaces      │                                        │
-│ (haut)       │        terminal de l'agent             │
-├──────────────┤        affiché                         │
-│ Agents       │                                        │
-│ (bas)        │                                        │
-├──────────────┴────────────────────────────────────────┤
-│ [N]ouveau [R]églages [D]upliquer [Suppr] [S]tart [F]… │
-└────────────────────────────────────────────────────────┘
+═ ESPACES ══════[New]═╦═ TERMINAL ═════════════════════════════════[Copier]
+ › projet             ║
+═ AGENTS ═══════[New]═╣
+ ›● claude            ║   terminal de l'agent affiché
+    bash              ║
+ [Démarrer] [Arrêter] ║
+═ PLANIFICATION ══════╣
+ (aucune)             ║
+ [Régler] [Supprimer] ║
+ [N]ouveau  [R]églages  [D]upliquer  [Suppr]  [S]tart  [F]ile  [Q]uitter
+```
+
+Les sections sont séparées par des filets en double trait. Les coins et
+les jonctions (╦ ╩ ╠ ╣ ╬) sont choisis d'après les filets voisins.
+
+Un clic droit sur un agent, ou un agent arrêté, remplace le terminal
+par la vue historique : lancements, notifications et file d'attente
+côte à côte, séparés par des filets verticaux, au-dessus du journal.
+
+```
+═ ESPACES ══════[New]═╦═ LANCEMENTS ═════════╦═ NOTIFICATIONS ══════╦═ FILE D'ATTENTE ═══════
+ › projet             ║ › 2026-12-15 22:14:33║ 22:14:21 ATTENTE Do  ║ 1. T=1
+═ AGENTS ═══════[New]═╣                      ║ 22:14:21 REPOS   ok  ║ 2. T=2
+ ›● claude            ╠═ JOURNAL 22:14:33 ═══╩══════════════════════╩════════════════════════
 ```
 
 <img width="1298" height="680" alt="image" src="https://github.com/user-attachments/assets/35b98fd0-73d7-45c5-b2ef-838557b6f050" />
