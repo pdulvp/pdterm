@@ -27,6 +27,12 @@ READ_CHUNK = 65536
 # Nombre de lancements conservés par agent dans le dossier de journaux.
 KEEP_LAUNCHES = 50
 
+# Délais (secondes) avant de passer au signal suivant à l'arrêt d'un agent :
+# SIGHUP, puis SIGTERM, puis SIGKILL sur tout le groupe de processus.
+KILL_GRACE_HUP = 1.0
+KILL_GRACE_TERM = 2.0
+KILL_GRACE_KILL = 1.0
+
 
 def _sanitize(name):
     """Rend un nom utilisable comme dossier de journal."""
@@ -428,8 +434,48 @@ class Session:
         except OSError:
             pass
 
+    def _group_alive(self):
+        """Vrai tant qu'un processus du groupe de l'agent existe encore."""
+        try:
+            os.killpg(self.proc.pid, 0)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
+
+    def _signal_group(self, sig):
+        try:
+            os.killpg(self.proc.pid, sig)
+        except OSError:
+            pass
+
+    def _escalate(self):
+        """SIGHUP déjà envoyé : SIGTERM puis SIGKILL si le groupe résiste."""
+        for sig, grace in ((None, KILL_GRACE_HUP),
+                           (signal.SIGTERM, KILL_GRACE_TERM),
+                           (signal.SIGKILL, KILL_GRACE_KILL)):
+            if sig is not None:
+                self._signal_group(sig)
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                if not self._group_alive():
+                    return
+                time.sleep(0.02)
+
+    def wait_stopped(self, timeout=None):
+        """Attend la fin de l'escalade d'arrêt (bornée par `timeout`)."""
+        t = getattr(self, "_reaper", None)
+        if t is not None:
+            t.join(timeout)
+
     def kill(self):
-        """Termine l'agent : SIGHUP au processus, comme une fermeture de tty.
+        """Termine l'agent : SIGHUP au groupe de processus, comme une
+        fermeture de tty, puis SIGTERM et SIGKILL s'il résiste.
+
+        Le groupe est visé en entier : un processus qui ignore SIGHUP, ou
+        un fils resté après la mort du shell, ne survit plus. L'escalade
+        tourne dans un thread à part pour ne pas bloquer l'interface.
 
         Le maître n'est pas fermé ici : le thread lecteur le fait en
         sortant, après un join bref — sinon un select résiduel sur le fd
@@ -437,11 +483,10 @@ class Session:
         données du nouvel agent.
         """
         self.killed = True
-        if self.proc.poll() is None:
-            try:
-                os.kill(self.proc.pid, signal.SIGHUP)
-            except OSError:
-                pass
+        if self._group_alive():
+            self._signal_group(signal.SIGHUP)
+            self._reaper = threading.Thread(target=self._escalate, daemon=True)
+            self._reaper.start()
         self._stop.set()
         self._reader.join(timeout=2.0)
         self._close_master()

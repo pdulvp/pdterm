@@ -2808,6 +2808,11 @@ class App:
         if self._confirm(msg):
             for sess in self.sessions.values():
                 sess.kill()
+            # Les threads d'escalade sont des démons : on les attend
+            # (borné) pour que SIGTERM/SIGKILL partent avant la sortie.
+            limit = time.monotonic() + 4.0
+            for sess in self.sessions.values():
+                sess.wait_stopped(max(0.0, limit - time.monotonic()))
             self.running = False
 
     # -- boîtes de dialogue ---------------------------------------------------------------

@@ -28,6 +28,11 @@ moins cinq secondes de travail, une notification **ATTENTE** ou
 **REPOS** apparaît en popup et dans le panneau des notifications — sauf
 pour l'agent dont le terminal est affiché.
 
+L'arrêt d'un agent vise tout son groupe de processus : SIGHUP, puis
+SIGTERM après 1 s et SIGKILL après 2 s de plus si des processus
+résistent (y compris des fils restés après la mort du shell). À la
+fermeture de pdterm, l'attente de cette escalade est bornée à 4 s.
+
 Un agent qui se termine de lui-même produit une notification **FIN**
 (sortie à 0) ou **ERREUR** (code de sortie non nul, ou signal), avec le
 code dans le message. Un arrêt demandé — `[Arrêter]`, planification,
