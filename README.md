@@ -28,6 +28,12 @@ moins cinq secondes de travail, une notification **ATTENTE** ou
 **REPOS** apparaît en popup et dans le panneau des notifications — sauf
 pour l'agent dont le terminal est affiché.
 
+Les notifications (les 50 dernières de chaque agent) sont enregistrées
+dans `~/.local/state/pdterm/notifications.json` et retrouvées au
+lancement suivant, sans popup. Un clic sur une ligne du panneau la
+sélectionne (›) ; `Suppr` l'efface et sélectionne la suivante. Celles
+d'un agent supprimé sont oubliées au démarrage.
+
 L'arrêt d'un agent vise tout son groupe de processus : SIGHUP, puis
 SIGTERM après 1 s et SIGKILL après 2 s de plus si des processus
 résistent (y compris des fils restés après la mort du shell). À la

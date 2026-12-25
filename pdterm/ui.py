@@ -34,7 +34,8 @@ from .scroll import scrollbar_cells as _scrollbar_cells  # noqa: E402
 from .scroll import scrollbar_offset as _scrollbar_offset  # noqa: E402
 from .scroll import scrollbar_thumb as _scrollbar_thumb  # noqa: E402
 from .scroll import scrollbar_top as _scrollbar_top  # noqa: E402
-from .notify import NotificationHub, start_notify_server  # noqa: E402
+from .notify import (NotificationHub, default_path,  # noqa: E402
+                     start_notify_server)
 from .session import (Session, launch_exit_code, launch_log_dir,  # noqa: E402
                       list_launches, migrate_log_dir, read_launch_tail)
 
@@ -529,7 +530,8 @@ HELP_LINES = [
     "  w                replier / déplier les lignes du journal",
     "  c                copier le chemin du journal (ou la sélection)",
     "  o                ouvrir le journal dans $EDITOR",
-    "  Suppr            effacer le journal sélectionné",
+    "  Suppr            effacer le journal ou la notification sélectionné",
+    "  clic             sélectionner un lancement, une notification, la file",
     "  PgUp / PgDn      déplacer le lancement de la file sélectionné",
     "  ?                cette aide",
     "",
@@ -640,7 +642,9 @@ class App:
         # serveur HTTP via le rappel du hub) : deque.append y est
         # atomique.
         self.popup_queue = deque(maxlen=10)
-        self.notifications = NotificationHub(on_add=self._on_notification)
+        self.notifications = NotificationHub(on_add=self._on_notification,
+                                             path=default_path())
+        self.notif_sel = None   # (id agent, horodatage, statut, message)
         # Notifications pas encore vues : signalées par ◆ à droite de
         # l'agent et de son espace jusqu'à leur sélection.
         self.new_notifications = deque()    # ids reçus, à répartir
@@ -727,6 +731,9 @@ class App:
         for ws in self.store.workspaces:
             for a in ws["agents"]:
                 migrate_log_dir(ws["id"], ws["name"], a["id"], a["name"])
+        # Notifications d'agents supprimés depuis : oubliées.
+        self.notifications.prune({a["id"] for ws in self.store.workspaces
+                                  for a in ws["agents"]})
         # Écoute des notifications d'agents : sans port libre, la
         # fonctionnalité est simplement absente, le reste marche.
         self.notify_server, self.notify_port = start_notify_server(
@@ -1086,6 +1093,11 @@ class App:
         if self.focus == "terminal":
             if isinstance(ch, int) and ch == curses.KEY_BTAB:
                 self.focus = "agents"
+                return
+            # Notification sélectionnée : Suppr l'efface.
+            if (isinstance(ch, int) and ch == curses.KEY_DC
+                    and self.notif_sel and self._journal_view_visible()):
+                self._delete_notification()
                 return
             # Vue historique avec un lancement de la file sélectionné :
             # PgUp/PgDown le déplacent, Suppr le retire.
@@ -1964,8 +1976,7 @@ class App:
         traité en amont, dans _handle_mouse. Un mouvement seul ancre la
         sélection dans le panneau (pression absorbée par ncurses),
         l'étend ensuite, et ne fait rien ailleurs. Un clic dans le
-        panneau des notifications ne fait rien pour l'instant — la
-        notification n'y est pas interactive.
+        panneau des notifications sélectionne la ligne (Suppr l'efface).
         """
         lay = self._layout()
         lstr, nstr, logr, qstr = self._history_panels(lay["term"])
@@ -1995,7 +2006,10 @@ class App:
             return
         ny, nx, nw, nh = nstr
         if nx <= mx < nx + nw and ny <= my < ny + nh:
-            self._wheel_list("notif", bstate)
+            if self._wheel_list("notif", bstate):
+                return
+            if bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED):
+                self._click_notification(my - ny - 1)
             return
         qy, qx, qw, qh = qstr
         if qx <= mx < qx + qw and qy <= my < qy + qh:
@@ -2028,6 +2042,7 @@ class App:
                 # sinon le lancement de la file).
                 self.focus = "terminal"
                 self.queue_sel = None
+                self.notif_sel = None
                 if self.launch_sel != launches[idx]:
                     self.launch_sel = launches[idx]
                     self.journal_scroll = 0
@@ -3857,7 +3872,7 @@ class App:
 
         Chaque ligne porte la date de réception, le statut (10
         caractères au plus) et le message, tronqués à la largeur. Un
-        clic ne fait encore rien : la ligne n'est pas cliquable.
+        clic sélectionne la ligne (›), Suppr l'efface.
         """
         s = self.stdscr
         y, x, w, h = rect
@@ -3865,12 +3880,7 @@ class App:
         self._title_row(y, x, x + w, " NOTIFICATIONS ", orange)
         # La notification cite l'identifiant stable de l'agent : un
         # renommage ne la perd pas.
-        if agent is not None:
-            items = [(ts, status, message, None) for ts, status, message
-                     in self.notifications.for_agent(agent["id"])]
-        else:
-            ws = self._ws()
-            items = self._ws_notifications(ws) if ws else []
+        items = self._notification_items(agent)
         if not items:
             self._safe_addstr(s, y + 1, x + 1, "(aucune)", curses.A_DIM)
             return
@@ -3878,19 +3888,66 @@ class App:
         self._scrollers["notif"].clamp(len(items), vis)
         cw = content_width(w, len(items), vis)
         shown = items[self.notif_scroll:self.notif_scroll + vis]
-        for i, (ts, status, message, name) in enumerate(shown):
+        for i, (ts, status, message, name, agent_id) in enumerate(shown):
+            sel = (agent_id, ts, status, message) == self.notif_sel
+            mark = "\u203a" if sel else " "
             if name is None:
-                line = " %s %-10s %s" % (
-                    time.strftime("%H:%M:%S", time.localtime(ts)), status,
-                    message)
+                line = "%s%s %-10s %s" % (
+                    mark, time.strftime("%H:%M:%S", time.localtime(ts)),
+                    status, message)
             else:
-                line = " %s %-10s %-12s %s" % (
-                    time.strftime("%H:%M:%S", time.localtime(ts)), status,
-                    name, message)
-            self._safe_addstr(s, y + 1 + i, x, line[:cw])
+                line = "%s%s %-10s %-12s %s" % (
+                    mark, time.strftime("%H:%M:%S", time.localtime(ts)),
+                    status, name, message)
+            if sel:
+                self._safe_addstr(s, y + 1 + i, x, line[:cw].ljust(cw),
+                                  self._ui_attr())
+            else:
+                self._safe_addstr(s, y + 1 + i, x, line[:cw])
         if cw < w:
             self._draw_scrollbar("notif", x + w - 1, y + 1, vis, len(items),
                                  vis, self.notif_scroll)
+
+    def _notification_items(self, agent=None):
+        """Lignes du panneau : [(horodatage, statut, message, nom ou
+        None, id agent)], les plus récentes d'abord."""
+        if agent is not None:
+            return [(ts, st, msg, None, agent["id"]) for ts, st, msg
+                    in self.notifications.for_agent(agent["id"])]
+        ws = self._ws()
+        return self._ws_notifications(ws) if ws else []
+
+    def _current_notification_items(self):
+        agent = self._scheduled_agent() if self.selected_agent else None
+        return self._notification_items(agent)
+
+    def _click_notification(self, row):
+        """Clic sur la ligne `row` : sélectionne la notification (Suppr
+        l'efface) ; rien d'autre n'est alors sélectionné."""
+        items = self._current_notification_items()
+        row += self.notif_scroll
+        if 0 <= row < len(items):
+            ts, st, msg, _, agent_id = items[row]
+            self.notif_sel = (agent_id, ts, st, msg)
+            self.queue_sel = None
+            self.focus = "terminal"
+        else:
+            self.notif_sel = None
+
+    def _delete_notification(self):
+        """Efface la notification sélectionnée et sélectionne la
+        suivante (la précédente si c'était la dernière)."""
+        sel = self.notif_sel
+        if not sel:
+            return
+        items = self._current_notification_items()
+        keys = [(a, ts, st, m) for ts, st, m, _, a in items]
+        idx = keys.index(sel) if sel in keys else None
+        self.notifications.remove(*sel)
+        if idx is not None:
+            keys.pop(idx)
+        self.notif_sel = keys[min(idx, len(keys) - 1)] \
+            if keys and idx is not None else None
 
     def _click_queue(self, row):
         """Clic sur la ligne `row` de la file : sélectionne ce lancement
@@ -3903,6 +3960,7 @@ class App:
         row += self.queue_scroll
         if 0 <= row < len(items):
             self.queue_sel = items[row][2]
+            self.notif_sel = None
             self.focus = "terminal"
         else:
             self.queue_sel = None
@@ -3994,11 +4052,11 @@ class App:
 
     def _ws_notifications(self, ws):
         """Notifications de tous les agents de l'espace, les plus
-        récentes d'abord : [(horodatage, statut, message, nom agent)]."""
+        récentes d'abord : [(horodatage, statut, message, nom agent, id agent)]."""
         items = []
         for a in ws["agents"]:
             for ts, status, message in self.notifications.for_agent(a["id"]):
-                items.append((ts, status, message, a["name"]))
+                items.append((ts, status, message, a["name"], a["id"]))
         items.sort(key=lambda it: it[0], reverse=True)
         return items
 
@@ -4413,7 +4471,9 @@ class App:
             x += len(text)
         if self.focus == "terminal":
             hint = "Maj+Tab : sortir du terminal"
-            if self._journal_view_visible() and self.launch_sel:
+            if self._journal_view_visible() and self.notif_sel:
+                hint = "Suppr : effacer la notification — Maj+Tab : sortir"
+            elif self._journal_view_visible() and self.launch_sel:
                 hint = "Suppr : effacer le journal — Maj+Tab : sortir"
         elif self.focus == "workspaces":
             hint = "Tab : focus suivant — PgUp/PgDown : déplacer l'espace"

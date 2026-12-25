@@ -8,11 +8,13 @@ Un agent (ou n'importe quel processus de la machine) signale un
 Le paramètre `agent` désigne l'identifiant stable de l'agent, exporté
 aux sessions dans PDTERM_AGENT_ID : une notification survit ainsi au
 renommage de l'agent. Le statut est ramené à 10 caractères (CRITICAL,
-WARNING, OK…), le message est libre. Les notifications sont gardées en
-mémoire, les 50 dernières par agent, et consommées uniquement par
-l'interface.
+WARNING, OK…), le message est libre. Les 50 dernières notifications de
+chaque agent sont gardées, consommées uniquement par l'interface, et
+enregistrées dans ~/.local/state/pdterm/notifications.json pour
+survivre d'une session à l'autre.
 """
 
+import json
 import os
 import threading
 import time
@@ -31,6 +33,14 @@ STATUS_MAX = 10
 KEEP_PER_AGENT = 50
 
 
+def default_path():
+    """Fichier des notifications : à côté des journaux, sous
+    XDG_STATE_HOME (~/.local/state par défaut)."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
+        "~/.local/state")
+    return os.path.join(base, "pdterm", "notifications.json")
+
+
 class NotificationHub:
     """Notifications reçues, indexées par identifiant d'agent.
 
@@ -38,10 +48,15 @@ class NotificationHub:
     (l'interface) : tout accès passe par le verrou.
     """
 
-    def __init__(self, keep=KEEP_PER_AGENT, on_add=None):
+    def __init__(self, keep=KEEP_PER_AGENT, on_add=None, path=None):
         self._lock = threading.Lock()
         self._items = {}   # identifiant d'agent -> [(horodatage, statut, message)]
         self._keep = keep
+        # Fichier de persistance (None : mémoire seule). Chargé ici sans
+        # prévenir on_add : une notification d'une session précédente
+        # n'est pas un popup.
+        self.path = path
+        self._load()
         # Prévenu à chaque notification reçue (fil du serveur HTTP) :
         # l'interface y branche sa file de popups.
         self.on_add = on_add
@@ -55,11 +70,64 @@ class NotificationHub:
             items = self._items.setdefault(agent_id, [])
             items.insert(0, (ts, status, message))
             del items[self._keep:]
+            self._save()
         if self.on_add is not None:
             try:
                 self.on_add(agent_id, ts, status, message)
             except Exception:
                 pass
+
+    def remove(self, agent_id, timestamp, status, message):
+        """Supprime une notification (la première identique). Vrai si
+        elle existait."""
+        with self._lock:
+            items = self._items.get(agent_id, [])
+            try:
+                items.remove((timestamp, status, message))
+            except ValueError:
+                return False
+            if not items:
+                del self._items[agent_id]
+            self._save()
+        return True
+
+    def prune(self, valid_ids):
+        """Oublie les notifications des agents qui n'existent plus."""
+        with self._lock:
+            gone = [a for a in self._items if a not in valid_ids]
+            for a in gone:
+                del self._items[a]
+            if gone:
+                self._save()
+
+    def _load(self):
+        if not self.path:
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            for agent_id, rows in data.items():
+                items = [(float(ts), str(st), str(msg))
+                         for ts, st, msg in rows]
+                if items:
+                    self._items[str(agent_id)] = items[:self._keep]
+        except (OSError, ValueError, TypeError, AttributeError):
+            self._items = {}      # absent ou illisible : on repart de zéro
+
+    def _save(self):
+        """Écriture atomique ; sous le verrou. Un échec est sans suite :
+        les notifications restent en mémoire."""
+        if not self.path:
+            return
+        tmp = self.path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({a: [list(i) for i in items]
+                           for a, items in self._items.items()}, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
 
     def for_agent(self, agent_id):
         """Les notifications d'un agent, plus récentes d'abord."""
