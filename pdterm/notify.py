@@ -185,6 +185,8 @@ def start_notify_server(hub, port=None):
         return None, None
     server.hub = hub
     server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # Sondage court : shutdown() n'attend pas une demi-seconde.
+    thread = threading.Thread(target=server.serve_forever,
+                              kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     return server, server.server_address[1]
