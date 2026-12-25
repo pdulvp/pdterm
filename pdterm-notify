@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# pdterm-notify : envoie une notification à pdterm (panneau NOTIFICATIONS).
+# À lancer depuis un agent pdterm, qui fournit PDTERM_AGENT_ID et
+# PDTERM_NOTIFY_URL dans l'environnement.
+#
+# Usage : pdterm-notify STATUT [MESSAGE...]
+#   pdterm-notify OK "Build terminé"
+#   make && pdterm-notify OK build || pdterm-notify CRITICAL "build cassé"
+set -euo pipefail
+
+[ $# -ge 1 ] || { echo "usage : pdterm-notify STATUT [MESSAGE...]" >&2; exit 2; }
+: "${PDTERM_AGENT_ID:?pdterm-notify : à lancer depuis un agent pdterm}"
+: "${PDTERM_NOTIFY_URL:?pdterm-notify : à lancer depuis un agent pdterm}"
+
+status=$1; shift
+
+curl -fsS -G --max-time 5 "$PDTERM_NOTIFY_URL" \
+  --data-urlencode "agent=$PDTERM_AGENT_ID" \
+  --data-urlencode "status=$status" \
+  --data-urlencode "message=$*" >/dev/null

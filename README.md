@@ -214,8 +214,25 @@ Chaque agent est lancé avec :
 - `PDTERM_WORKSPACE_ID` et `PDTERM_AGENT_ID` — identifiants stables de
   l'espace et de l'agent : une notification qui les cite survit aux
   renommages, contrairement aux noms ;
+- `PDTERM_NOTIFY_URL` et `PDTERM_NOTIFY_PORT` — adresse et port du
+  serveur de notifications local ;
 - `TERM=xterm-256color`, `COLORTERM=truecolor` ;
 - les affectations saisies dans le champ **Env** du formulaire d'agent.
+
+### Envoyer une notification depuis un agent
+
+`pdterm-notify`, à côté de `pdt`, est un simple `curl` qui utilise ces
+variables :
+
+```bash
+pdterm-notify OK "Build terminé"
+make && pdterm-notify OK build || pdterm-notify CRITICAL "build cassé"
+```
+
+Le premier argument est le statut (10 caractères au plus, mis en
+majuscules), le reste est le message. Sans le script :
+`curl -G "$PDTERM_NOTIFY_URL" --data-urlencode "agent=$PDTERM_AGENT_ID"
+--data-urlencode "status=OK" --data-urlencode "message=Terminé"`.
 
 ## Compatibilité de l'émulateur
 
