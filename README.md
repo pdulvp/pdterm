@@ -156,6 +156,11 @@ côte à côte, séparés par des filets verticaux, au-dessus du journal.
   (Espaces et Agents) ouvre la même création que les touches `a` et
   `n` ; les boutons `[Démarrer]` et `[Arrêter]` en bas du panneau
   Agents lancent et stoppent l'agent sélectionné.
+- **Aide** : `?` (ou le bouton `[?]` de la barre d'état) ouvre une
+  fenêtre qui liste les touches et les gestes de la souris. Elle défile
+  (flèches, PgUp/PgDn, molette de la barre) et se ferme avec Échap,
+  Entrée, `q` ou `?`. Dans le terminal d'un agent en cours, `?` part
+  vers l'agent comme toute autre touche.
 - **Ctrl+C et Ctrl+Z ne quittent jamais l'application.** Ils sont
   transmis au PTY uniquement quand le terminal a le focus — sinon ils
   sont ignorés. Pour quitter : `q`, ou le bouton `[Q]uitter` de la

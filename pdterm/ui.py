@@ -502,6 +502,51 @@ def _scroll_property(key):
                     lambda self, v: setattr(self._scrollers[key], "pos", v))
 
 
+HELP_LINES = [
+    "Focus :",
+    "  Tab / Maj+Tab    espaces → agents → terminal ; Maj+Tab en sort",
+    "  q                quitter pdterm (confirmation)",
+    "",
+    "Espaces :",
+    "  a                ajouter un espace",
+    "  r                renommer / régler l'espace",
+    "  Suppr            supprimer l'espace",
+    "  PgUp / PgDn      déplacer l'espace dans la liste",
+    "  Entrée           passer aux agents",
+    "",
+    "Agents :",
+    "  n                nouvel agent",
+    "  r                réglages de l'agent",
+    "  d                dupliquer l'agent",
+    "  s                démarrer / arrêter",
+    "  f                ajouter à la file d'attente",
+    "  x                arrêter l'agent",
+    "  Suppr            supprimer l'agent",
+    "  PgUp / PgDn      déplacer l'agent dans la liste",
+    "  Entrée           ouvrir le terminal",
+    "",
+    "Vue historique (agent arrêté) :",
+    "  w                replier / déplier les lignes du journal",
+    "  c                copier le chemin du journal (ou la sélection)",
+    "  o                ouvrir le journal dans $EDITOR",
+    "  Suppr            effacer le journal sélectionné",
+    "  PgUp / PgDn      déplacer le lancement de la file sélectionné",
+    "  ?                cette aide",
+    "",
+    "Terminal d'un agent en cours :",
+    "  toutes les touches partent vers l'agent (Ctrl+C compris)",
+    "",
+    "Souris :",
+    "  molette          faire défiler la liste ou le terminal",
+    "  glisser          sélectionner et copier",
+    "  double clic      sélectionner un mot",
+    "  clic milieu      coller",
+    "  clic droit       historique de l'agent",
+    "  Ctrl+clic        ouvrir un lien",
+    "  barres ░▓        cliquer ou glisser pour défiler",
+]
+
+
 class App:
     # Positions de défilement de la vue historique : lancements et
     # notifications et file depuis le haut, journal depuis son bas
@@ -1056,6 +1101,11 @@ class App:
             if ch == "w" and self._journal_view_visible():
                 self.journal_wrap = not self.journal_wrap
                 return
+            # Vue historique : [?] affiche l'aide ; un agent en cours
+            # reçoit la touche comme toutes les autres.
+            if ch == "?" and self._journal_view_visible():
+                self._help()
+                return
             # [c] copie le chemin du journal sélectionné.
             if ch == "c" and self._journal_view_visible() and self.launch_sel:
                 self._copy_launch_path()
@@ -1094,6 +1144,9 @@ class App:
             return
         if ch in ("Q", "q"):
             self._quit()
+            return
+        if ch == "?":
+            self._help()
             return
         if self.focus == "workspaces":
             self._key_workspaces(ch)
@@ -1538,6 +1591,8 @@ class App:
                     self._toggle_agent()
                 elif action == "queue":
                     self._enqueue_agent()
+                elif action == "help":
+                    self._help()
                 return
 
     def _click_terminal(self, mx, my, bstate):
@@ -2899,6 +2954,72 @@ class App:
                     return True
                 elif ch == curses.KEY_RESIZE:
                     return self._confirm(question)
+        finally:
+            self._mouse_passthrough(True)
+
+    def _help(self):
+        """Fenêtre d'aide modale : les touches et gestes de la souris.
+
+        Défile avec les flèches, PgUp/PgDown, Début/Fin et la molette ;
+        se ferme avec Échap, Entrée, q ou ?.
+        """
+        rows, cols = self.stdscr.getmaxyx()
+        lines = HELP_LINES
+        w = min(max(40, max(_columns(l) for l in lines) + 6), cols - 2)
+        h = min(len(lines) + 4, rows - 2)
+        if h < 5 or w < 20:
+            return
+        y = (rows - h) // 2
+        x = (cols - w) // 2
+        win = curses.newwin(h, w, y, x)
+        win.keypad(True)
+        view = h - 4
+        top = 0
+        self._mouse_passthrough(False)
+        try:
+            while True:
+                top = max(0, min(top, max(0, len(lines) - view)))
+                win.erase()
+                self._dialog_border(win)
+                self._safe_addstr(win, 0, 3, " Aide ", curses.A_BOLD)
+                inner = w - 4
+                cells = _scrollbar_cells(view, len(lines), view, top)
+                if cells is not None:
+                    inner -= 1
+                for i, line in enumerate(lines[top:top + view]):
+                    head = line.endswith(":")
+                    self._safe_addstr(win, 2 + i, 2, line[:inner],
+                                      curses.A_BOLD if head else 0)
+                if cells is not None:
+                    for i, c in enumerate(cells):
+                        self._safe_addstr(win, 2 + i, w - 3, c,
+                                          self._ui_orange_attr()
+                                          | (curses.A_DIM
+                                             if c == SCROLL_TRACK else 0))
+                self._safe_addstr(win, h - 2, 2,
+                                  "↑↓ PgUp/PgDn : défiler — Échap : fermer",
+                                  curses.A_DIM)
+                win.refresh()
+                ch = win.get_wch()
+                if isinstance(ch, str):
+                    if ch in ("\x1b", "\r", "\n", "q", "Q", "?"):
+                        return
+                elif ch in (curses.KEY_ENTER, 10, 13):
+                    return
+                elif ch == curses.KEY_UP:
+                    top -= 1
+                elif ch == curses.KEY_DOWN:
+                    top += 1
+                elif ch == curses.KEY_PPAGE:
+                    top -= view
+                elif ch == curses.KEY_NPAGE:
+                    top += view
+                elif ch == curses.KEY_HOME:
+                    top = 0
+                elif ch == curses.KEY_END:
+                    top = len(lines)
+                elif ch == curses.KEY_RESIZE:
+                    return self._help()
         finally:
             self._mouse_passthrough(True)
 
@@ -4270,6 +4391,7 @@ class App:
                 ("A", "jouter", "ws"),
                 ("R", "enommer", "rename"),
                 ("Suppr", "", "delete"),
+                ("?", "", "help"),
                 ("Q", "uitter", "quit"),
             ]
         else:
@@ -4280,6 +4402,7 @@ class App:
                 ("Suppr", "", "delete"),
                 ("S", "tart", "start"),
                 ("F", "ile", "queue"),
+                ("?", "", "help"),
                 ("Q", "uitter", "quit"),
             ]
         x = 0
