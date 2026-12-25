@@ -178,8 +178,18 @@ class Session:
 
     def __init__(self, workspace_name, workspace_path, agent_name, command,
                  cols=80, rows=24, cwd=None, extra_env=None, log_dir=None,
-                 workspace_id=None, agent_id=None):
+                 workspace_id=None, agent_id=None, on_exit=None):
         self.workspace_name = workspace_name
+        self.workspace_id = workspace_id
+        self.agent_id = agent_id
+        # Rappel `on_exit(session)`, appelé depuis le fil surveillant le
+        # processus quand il se termine. `killed` : un arrêt a été
+        # demandé (kill) ; `ended_by_kill` : c'était déjà le cas à la
+        # mort du processus, donc la fin ne vient pas de lui-même — un
+        # kill() ultérieur sur une session finie n'y change rien.
+        self.on_exit = on_exit
+        self.killed = False
+        self.ended_by_kill = None
         self.workspace_path = workspace_path
         self.agent_name = agent_name
         self.command = command
@@ -364,6 +374,7 @@ class Session:
 
     def _wait(self):
         code = self.proc.wait()
+        self.ended_by_kill = self.killed
         self.state = "exited"
         self.exit_code = code
         # Code de sortie en fichier compagnon du journal : la liste des
@@ -375,6 +386,11 @@ class Session:
                     f.write("%d\n" % code)
             except OSError:
                 pass
+        if self.on_exit is not None:
+            try:
+                self.on_exit(self)
+            except Exception:
+                pass        # un rappel défaillant ne doit pas tuer le fil
 
     # -- écriture, redimensionnement, arrêt ---------------------------------------
 
@@ -420,6 +436,7 @@ class Session:
         (peut-être réutilisé par la session suivante) volerait les
         données du nouvel agent.
         """
+        self.killed = True
         if self.proc.poll() is None:
             try:
                 os.kill(self.proc.pid, signal.SIGHUP)

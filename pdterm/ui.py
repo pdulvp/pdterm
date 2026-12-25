@@ -599,6 +599,9 @@ class App:
         # Notifications pas encore vues : signalées par ◆ à droite de
         # l'agent et de son espace jusqu'à leur sélection.
         self.new_notifications = deque()    # ids reçus, à répartir
+        # Sessions dont le processus s'est terminé, empilées par le fil
+        # qui l'attend et traitées par l'interface (_watch_activity).
+        self.exit_events = deque()
         self.unread_agents = set()          # ids d'agents
         self.unread_ws = set()              # ids d'espaces
         self.notify_server = None
@@ -2176,7 +2179,8 @@ class App:
                 cwd=os.path.expanduser(agent.get("cwd") or ""),
                 extra_env=env,
                 log_dir=launch_log_dir(ws["id"], agent["id"]),
-                workspace_id=ws["id"], agent_id=agent["id"])
+                workspace_id=ws["id"], agent_id=agent["id"],
+                on_exit=self.exit_events.append)
         except OSError as e:
             self._say("démarrage impossible : %s" % e)
             return False
@@ -2369,6 +2373,7 @@ class App:
         now = time.monotonic()
         shown = None if self._journal_view_visible() else \
             self._current_session()
+        self._notify_exits(shown)
         for (ws_name, agent_name), sess in list(self.sessions.items()):
             if not sess.is_running():
                 continue
@@ -2406,6 +2411,37 @@ class App:
             else:
                 self.notifications.add(agent["id"], "repos",
                                        "a fini de travailler")
+
+    def _notify_exits(self, shown):
+        """Notifie les agents qui se sont terminés d'eux-mêmes.
+
+        FIN pour une sortie à 0, ERREUR sinon (code de sortie ou signal).
+        Rien pour un arrêt demandé (bouton, planification, fermeture de
+        pdterm) ni pour l'agent dont le terminal est affiché : son titre
+        dit déjà « terminé ». Les événements viennent d'une file car le
+        processus est attendu par un autre fil ; une session remplacée
+        entre-temps (lancement de la file d'attente) est notifiée aussi :
+        l'arrêt demandé se juge à la mort du processus (ended_by_kill).
+        """
+        while self.exit_events:
+            sess = self.exit_events.popleft()
+            if (sess.ended_by_kill or sess is shown
+                    or sess.exit_code is None):
+                continue
+            if not any(a["id"] == sess.agent_id
+                       for ws in self.store.workspaces
+                       for a in ws["agents"]):
+                continue                    # agent supprimé entre-temps
+            code = sess.exit_code
+            if code == 0:
+                status, message = "fin", "s'est terminé normalement"
+            elif code > 0:
+                status = "erreur"
+                message = "s'est terminé avec le code %d" % code
+            else:
+                status = "erreur"
+                message = "interrompu par le signal %d" % -code
+            self.notifications.add(sess.agent_id, status, message)
 
     def _queue_items(self, ws, agent=None):
         """Lancements en attente : de l'agent, ou de tout l'espace.

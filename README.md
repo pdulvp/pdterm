@@ -28,6 +28,12 @@ moins cinq secondes de travail, une notification **ATTENTE** ou
 **REPOS** apparaît en popup et dans le panneau des notifications — sauf
 pour l'agent dont le terminal est affiché.
 
+Un agent qui se termine de lui-même produit une notification **FIN**
+(sortie à 0) ou **ERREUR** (code de sortie non nul, ou signal), avec le
+code dans le message. Un arrêt demandé — `[Arrêter]`, planification,
+fermeture de pdterm — n'en produit pas, pas plus que l'agent dont le
+terminal est affiché.
+
 Si la commande d'un agent n'existe pas dans le PATH hérité par pdterm
 (lancement depuis un IDE, par exemple), son PATH de login est récupéré
 auprès du shell de connexion et placé devant — les outils installés
