@@ -21,6 +21,11 @@ récente ou consomme du CPU (détection par `/proc`, sans dépendance), et
 revient à « ● » au repos. Une commande silencieuse et sans calcul (un
 `sleep`, une attente réseau) reste au repos.
 
+Un agent arrêté affiche le résultat de son dernier lancement, conservé
+après redémarrage de pdterm : « ✓ » s'il s'est terminé avec le code 0,
+« ✗ » sinon (erreur, signal, arrêt ou code inconnu). Un agent jamais
+lancé n'a pas de badge.
+
 Un agent au repos dont l'écran pose une question (« (y/n) », « Do you
 want to proceed? », menu « ❯ 1. Yes »…) affiche « ? » : il attend une
 réponse. Quand un agent passe en attente, ou se met au repos après au

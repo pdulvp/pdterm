@@ -3340,10 +3340,11 @@ class App:
         return ""
 
     def _agent_badge(self, name):
+        """À gauche du nom d'un agent : son activité s'il tourne, sinon
+        le résultat du dernier lancement (✓ ou ✗), vide s'il n'a jamais
+        été lancé."""
         sess = self.sessions.get((self.selected_ws, name))
-        if sess is None:
-            return " "
-        if sess.is_running():
+        if sess is not None and sess.is_running():
             if sess.is_busy():
                 frame = (int(time.monotonic() * self.SPINNER_FPS)
                          % len(self.SPINNER))
@@ -3351,7 +3352,22 @@ class App:
             if getattr(sess, "activity", None) == "waiting":
                 return "?"          # attend une réponse
             return "\u25cf"     # ● en cours, au repos
-        return "\u00d7"         # × terminé
+        if sess is not None:
+            code = sess.exit_code
+        else:
+            # Pas de session (redémarrage de pdterm) : le journal le
+            # plus récent de l'agent fait foi.
+            ws = self._ws()
+            agent = next((a for a in self._agents() if a["name"] == name),
+                         None)
+            if ws is None or agent is None:
+                return " "
+            launches = list_launches(ws["id"], agent["id"])
+            if not launches:
+                return " "          # jamais lancé
+            code = launch_exit_code(ws["id"], agent["id"], launches[0])
+        # Code inconnu : le succès n'est pas établi, donc ✗.
+        return "\u2713" if code == 0 else "\u2717"
 
     def _draw_panel(self, rect, title, items, cursor, selected, focused,
                     badge=None, plus_action=None, bottom_buttons=None,

@@ -381,8 +381,8 @@ class Session:
     def _wait(self):
         code = self.proc.wait()
         self.ended_by_kill = self.killed
-        self.state = "exited"
         self.exit_code = code
+        self.state = "exited"
         # Code de sortie en fichier compagnon du journal : la liste des
         # lancements l'affiche (OK / KO) même après redémarrage.
         if self.log_path:
